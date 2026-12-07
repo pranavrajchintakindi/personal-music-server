@@ -4,6 +4,7 @@ import threading
 import os
 import secrets
 import re
+import json
 from urllib.parse import urlparse
 
 app = Flask(__name__)
@@ -33,25 +34,61 @@ HTML = """
 <title>My Music Downloader</title>
 <style>
 body {
-    font-family: Arial;
+    font-family: Arial, sans-serif;
     background: #151515;
     color: white;
-    padding: 25px;
-    max-width: 500px;
+    padding: 20px;
+    max-width: 600px;
     margin: auto;
 }
 input, button {
     box-sizing: border-box;
     width: 100%;
     padding: 14px;
-    margin: 10px 0;
+    margin: 8px 0;
     border-radius: 8px;
     font-size: 16px;
+}
+input {
+    background: #292929;
+    color: white;
+    border: 1px solid #555;
 }
 button {
     background: #38a169;
     color: white;
     border: none;
+    cursor: pointer;
+}
+button:disabled {
+    opacity: .5;
+}
+.card {
+    display: flex;
+    gap: 12px;
+    background: #252525;
+    padding: 10px;
+    margin: 12px 0;
+    border-radius: 10px;
+    align-items: center;
+}
+.card img {
+    width: 120px;
+    aspect-ratio: 16 / 9;
+    object-fit: cover;
+    border-radius: 6px;
+}
+.details {
+    flex: 1;
+    min-width: 0;
+}
+.details p {
+    color: #aaa;
+    font-size: 13px;
+    margin: 6px 0;
+}
+.card button {
+    padding: 10px;
 }
 .bar {
     background: #444;
@@ -75,56 +112,145 @@ button {
 
 <h2>🎵 My Music Downloader</h2>
 
-<form method="POST" action="/download">
-<input type="hidden" name="key" value="{{ key }}">
-<input type="url" name="url"
-placeholder="Paste an authorized video URL" required>
-<button type="submit">Download Audio</button>
+<form id="searchForm">
+<input id="query" type="search"
+placeholder="Enter song name or artist" required maxlength="100">
+<button id="searchButton" type="submit">Search YouTube</button>
 </form>
+
+<p id="searchMessage" class="small"></p>
+<div id="results"></div>
 
 <hr>
 
 <h3 id="status">Ready</h3>
 <p id="title" class="small"></p>
-
-<div class="bar">
-<div class="fill" id="fill"></div>
-</div>
-
+<div class="bar"><div class="fill" id="fill"></div></div>
 <h2 id="progress">0%</h2>
 <p id="speed" class="small"></p>
 <p id="eta" class="small"></p>
 <p id="message">Waiting for a download...</p>
 
 <script>
-async function updateStatus() {
+const accessKey = "{{ key }}";
+
+document.getElementById("searchForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+
+    const query = document.getElementById("query").value.trim();
+    const button = document.getElementById("searchButton");
+    const message = document.getElementById("searchMessage");
+    const results = document.getElementById("results");
+
+    if (!query) return;
+
+    button.disabled = true;
+    message.textContent = "Searching YouTube...";
+    results.replaceChildren();
+
     try {
-        const response = await fetch(
-            "/status?key=" + encodeURIComponent("{{ key }}")
-        );
+        const response = await fetch("/search", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({key: accessKey, query: query})
+        });
+
         const data = await response.json();
 
-        document.getElementById("status").textContent =
-            data.status.toUpperCase();
+        if (!response.ok) throw new Error(data.error || "Search failed.");
 
-        document.getElementById("title").textContent =
-            data.title;
+        if (!data.results.length) {
+            message.textContent = "No results found. Try another search.";
+            return;
+        }
 
-        document.getElementById("progress").textContent =
-            data.progress + "%";
+        message.textContent = data.results.length + " results found.";
 
-        document.getElementById("fill").style.width =
-            data.progress + "%";
+        data.results.forEach(video => {
+            const card = document.createElement("div");
+            card.className = "card";
 
+            const img = document.createElement("img");
+            img.src = video.thumbnail || "";
+            img.alt = "Video thumbnail";
+            img.loading = "lazy";
+
+            const details = document.createElement("div");
+            details.className = "details";
+
+            const heading = document.createElement("strong");
+            heading.textContent = video.title;
+
+            const channel = document.createElement("p");
+            channel.textContent = video.channel;
+
+            const duration = document.createElement("p");
+            duration.textContent = "Duration: " + video.duration;
+
+            const select = document.createElement("button");
+            select.textContent = "Select";
+            select.addEventListener("click", () => downloadSelected(video));
+
+            details.append(heading, channel, duration, select);
+            card.append(img, details);
+            results.append(card);
+        });
+
+    } catch (error) {
+        message.textContent = error.message;
+    } finally {
+        button.disabled = false;
+    }
+});
+
+async function downloadSelected(video) {
+    const confirmed = confirm(
+        "Download this video as an MP3 to your laptop?\\n\\n" +
+        video.title + "\\n" + video.channel
+    );
+
+    if (!confirmed) return;
+
+    const body = new URLSearchParams();
+    body.set("key", accessKey);
+    body.set("url", video.url);
+
+    try {
+        const response = await fetch("/download", {
+            method: "POST",
+            headers: {"Content-Type": "application/x-www-form-urlencoded"},
+            body: body
+        });
+
+        const message = await response.text();
+
+        if (!response.ok) {
+            alert(message);
+            return;
+        }
+
+        document.getElementById("message").textContent = message;
+    } catch (error) {
+        alert("Could not contact the laptop.");
+    }
+}
+
+async function updateStatus() {
+    try {
+        const response = await fetch("/status?key=" + encodeURIComponent(accessKey));
+        const data = await response.json();
+
+        if (!response.ok) throw new Error("Access denied");
+
+        document.getElementById("status").textContent = data.status.toUpperCase();
+        document.getElementById("title").textContent = data.title;
+        document.getElementById("progress").textContent = data.progress + "%";
+        document.getElementById("fill").style.width = data.progress + "%";
         document.getElementById("speed").textContent =
             data.speed ? "Speed: " + data.speed : "";
-
         document.getElementById("eta").textContent =
             data.eta ? "Time remaining: " + data.eta : "";
-
-        document.getElementById("message").textContent =
-            data.error || data.message;
-
+        document.getElementById("message").textContent = data.error || data.message;
     } catch (error) {
         document.getElementById("message").textContent =
             "Cannot connect to laptop";
@@ -226,6 +352,79 @@ def download_audio(url):
             message="Download failed.",
             error=str(error)
         )
+
+
+def search_videos(query):
+    command = [
+        YTDLP,
+        "--js-runtimes", "deno:" + DENO,
+        "--flat-playlist",
+        "--dump-json",
+        "--no-warnings",
+        "ytsearch10:" + query
+    ]
+
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        timeout=60
+    )
+
+    if result.returncode != 0 and not result.stdout.strip():
+        raise RuntimeError("YouTube search failed. Check laptop terminal.")
+
+    videos = []
+
+    for line in result.stdout.splitlines():
+        try:
+            item = json.loads(line)
+            video_id = item.get("id")
+            if not video_id:
+                continue
+
+            thumbnails = item.get("thumbnails") or []
+            thumbnail = thumbnails[-1].get("url", "") if thumbnails else ""
+
+            duration = item.get("duration_string", "")
+            if not duration and item.get("duration") is not None:
+                seconds = int(item["duration"])
+                duration = f"{seconds // 60}:{seconds % 60:02d}"
+
+            videos.append({
+                "title": item.get("title", "Untitled"),
+                "channel": item.get("channel") or item.get("uploader") or "Unknown channel",
+                "duration": duration or "Unknown",
+                "thumbnail": thumbnail,
+                "url": "https://www.youtube.com/watch?v=" + video_id
+            })
+        except (ValueError, TypeError, IndexError):
+            continue
+
+    return videos
+
+
+@app.route("/search", methods=["POST"])
+def search():
+    data = request.get_json(silent=True) or {}
+
+    if not secrets.compare_digest(data.get("key", ""), ACCESS_KEY):
+        return jsonify({"error": "Access denied"}), 403
+
+    query = data.get("query", "").strip()
+
+    if not query or len(query) > 100:
+        return jsonify({"error": "Enter a search term (maximum 100 characters)."}), 400
+
+    try:
+        videos = search_videos(query)
+        return jsonify({"results": videos})
+    except subprocess.TimeoutExpired:
+        return jsonify({"error": "Search took too long. Please try again."}), 504
+    except Exception as error:
+        print("Search error:", error)
+        return jsonify({"error": "Search failed. Check laptop terminal."}), 500
+
 
 @app.route("/")
 def home():
