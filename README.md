@@ -1,16 +1,24 @@
-
 # Personal Music Server
 
-A personal music streaming and downloading project built with Jellyfin, Tailscale, Python, Flask, yt-dlp and Deno.
+A personal music streaming, downloading and discovery project built with Jellyfin, Tailscale, Python, Flask, yt-dlp, SQLite and Deno.
 
 ## Features
 
+### Music Server
 - Stream a personal music library using Jellyfin.
 - Access music remotely through Tailscale.
 - Control the downloader through a phone-friendly web interface.
 - Download authorized audio in MP3 format.
 - View download progress, speed and estimated time remaining.
 - Access the server privately without public port forwarding.
+
+### Music Discovery
+- Maintain a local music catalogue using SQLite.
+- Extract available MP3 metadata without modifying audio files.
+- Automatically detect new music files.
+- Synchronize deleted music files with the database.
+- Store track information, artist information and music origin.
+- Prepare the foundation for future music recommendations and user feedback.
 
 ## Project Files
 
@@ -19,6 +27,8 @@ A personal music streaming and downloading project built with Jellyfin, Tailscal
 | `music-web.py` | Flask web server and phone interface |
 | `music-downloader.sh` | Terminal-based downloader |
 | `start-music-server.sh` | Starts the web server |
+| `music_discovery/database.py` | Creates and manages the SQLite database |
+| `music_discovery/scanner.py` | Scans and synchronizes the music library |
 | `.gitignore` | Excludes private and unnecessary files |
 
 ## Requirements
@@ -26,6 +36,8 @@ A personal music streaming and downloading project built with Jellyfin, Tailscal
 - Linux Mint 22.3 or Ubuntu-based Linux
 - Python 3
 - Flask
+- Mutagen
+- SQLite
 - yt-dlp
 - Deno
 - FFmpeg
@@ -35,8 +47,6 @@ A personal music streaming and downloading project built with Jellyfin, Tailscal
 ## Installation Guide
 
 ### 1. Install system dependencies
-
-Open Terminal and run:
 
 ```bash
 sudo apt update
@@ -92,6 +102,14 @@ source ~/music-web-env/bin/activate
 pip install Flask
 ```
 
+Install Mutagen for Music Discovery:
+
+```bash
+pip install mutagen
+```
+
+SQLite is included with Python through its standard `sqlite3` module.
+
 ### 6. Prepare the project files
 
 The included startup script expects the Python server and launcher in your home directory.
@@ -125,6 +143,95 @@ The server will display its private access key and network information in the Te
 
 Open the displayed address on a device connected to the same Tailscale network.
 
+## Music Discovery Setup
+
+Music Discovery uses SQLite to store track metadata and synchronizes its catalogue with the local MP3 library.
+
+### 1. Initialize the database
+
+From the project directory:
+
+```bash
+python3 music_discovery/database.py
+```
+
+The database is created at:
+
+```text
+data/music_discovery.db
+```
+
+The database is private and excluded from Git through `.gitignore`.
+
+### 2. Scan the music library
+
+Run a dry-run scan:
+
+```bash
+python3 music_discovery/scanner.py
+```
+
+The scanner previews:
+- MP3 files found.
+- New tracks.
+- Existing tracks.
+- Database records that would be deleted.
+
+No database changes are made during a dry run.
+
+To apply synchronization:
+
+```bash
+python3 music_discovery/scanner.py --apply
+```
+
+### 3. Automatic synchronization
+
+Music Discovery uses a systemd user service and timer.
+
+Configuration files:
+
+```text
+~/.config/systemd/user/music-discovery.service
+~/.config/systemd/user/music-discovery.timer
+```
+
+The timer runs the scanner every five minutes.
+
+To check the timer:
+
+```bash
+systemctl --user status music-discovery.timer
+```
+
+To inspect synchronization logs:
+
+```bash
+journalctl --user -u music-discovery.service
+```
+
+User lingering can be enabled to allow the user-level service manager to continue running after logout:
+
+```bash
+sudo loginctl enable-linger "$USER"
+```
+
+### 4. Synchronization behaviour
+
+| Library change | Database behaviour |
+|---|---|
+| New MP3 added | New track record inserted |
+| Existing MP3 retained | Existing record preserved |
+| MP3 deleted | Corresponding local track record deleted |
+| Music directory unavailable | Synchronization stopped |
+| No MP3 files found | Synchronization stopped |
+
+Deleting a track record also deletes its associated feedback through the configured foreign-key cascade.
+
+Recommendation history is retained, with its track reference cleared when the track is deleted.
+
+MP3 files are read only. The scanner does not modify audio files.
+
 ## Jellyfin Setup
 
 1. Install Jellyfin on your Linux machine.
@@ -149,6 +256,7 @@ Open the displayed address on a device connected to the same Tailscale network.
 - Do not configure router port forwarding for the downloader.
 - Keep your access key and private server details secret.
 - Never upload passwords, private keys or personal media.
+- Keep the Music Discovery database private and excluded from Git.
 - Only download audio that you own or have permission to download.
 
 ## Technologies Used
@@ -156,12 +264,22 @@ Open the displayed address on a device connected to the same Tailscale network.
 - Linux Mint
 - Python
 - Flask
+- Mutagen
+- SQLite
 - yt-dlp
 - Deno
 - FFmpeg
 - Jellyfin
 - Tailscale
 - Git and GitHub
+
+## Future Development
+
+- Music recommendations based on listening preferences.
+- Like, dislike, skip and save feedback.
+- MusicBrainz metadata integration.
+- Artist and music-origin verification.
+- AI-assisted music discovery.
 
 ## License
 

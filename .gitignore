@@ -16,3 +16,6 @@ venv/
 *.bak
 *backup*
 .DS_Store
+
+# Private music discovery database
+data/
