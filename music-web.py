@@ -5,7 +5,19 @@ import os
 import secrets
 import re
 import json
+import sys
+from pathlib import Path
 from urllib.parse import urlparse
+
+TAGGING_DIR = os.path.expanduser("~/personal-music-server/music_discovery")
+sys.path.insert(0, TAGGING_DIR)
+
+from tagging_acoustid import identify_track
+from tagging_musicbrainz import enrich_candidate
+from tagging_writer import write_approved_candidate
+from database import get_connection, initialize_database
+from tagging_database import initialize_tagging_database
+from manual_tag_editor import get_track_tags, save_track_tags
 
 app = Flask(__name__)
 
@@ -41,7 +53,7 @@ body {
     max-width: 600px;
     margin: auto;
 }
-input, button {
+input, select, button {
     box-sizing: border-box;
     width: 100%;
     padding: 14px;
@@ -49,10 +61,27 @@ input, button {
     border-radius: 8px;
     font-size: 16px;
 }
-input {
+input, select {
+    max-width: 100%;
+    min-width: 0;
     background: #292929;
     color: white;
     border: 1px solid #555;
+}
+select {
+    display: block;
+    width: 100%;
+    padding: 11px 36px 11px 12px;
+    margin: 8px 0 14px;
+    border: 1px solid #555;
+    border-radius: 8px;
+    color: white;
+    font-size: 14px;
+    text-overflow: ellipsis;
+}
+select option {
+    background: #292929;
+    color: white;
 }
 button {
     background: #38a169;
@@ -62,6 +91,23 @@ button {
 }
 button:disabled {
     opacity: .5;
+}
+.tab-nav {
+    display: flex;
+    gap: 8px;
+    margin: 16px 0;
+}
+.tab-nav button {
+    flex: 1;
+    padding: 12px 6px;
+    margin: 0;
+    background: #333;
+}
+.tab-nav button.active {
+    background: #38a169;
+}
+.tab-panel[hidden] {
+    display: none;
 }
 .card {
     display: flex;
@@ -112,6 +158,14 @@ button:disabled {
 
 <h2>🎵 My Music Downloader</h2>
 
+<nav class="tab-nav">
+    <button type="button" class="active" data-tab="downloaderTab">Downloader</button>
+    <button type="button" data-tab="deleteTab">Delete Songs</button>
+    <button type="button" data-tab="editTagsTab">Edit Tags</button>
+    <button type="button" data-tab="recommendationsTab">Recommendations</button>
+</nav>
+
+<section id="downloaderTab" class="tab-panel">
 <form id="searchForm">
 <input id="query" type="search"
 placeholder="Enter song name or artist" required maxlength="100">
@@ -130,9 +184,56 @@ placeholder="Enter song name or artist" required maxlength="100">
 <p id="speed" class="small"></p>
 <p id="eta" class="small"></p>
 <p id="message">Waiting for a download...</p>
+<div id="tagReview"></div>
+<hr>
+</section>
+
+<section id="deleteTab" class="tab-panel" hidden>
+<h3>My Music Library</h3>
+<p class="small" id="libraryMessage">Loading songs...</p>
+<div id="libraryList"></div>
+</section>
+
+<section id="editTagsTab" class="tab-panel" hidden>
+<h3>Edit Music Tags</h3>
+<p class="small">Choose a song to view and edit its embedded MP3 tags.</p>
+<select id="editTrackSelect">
+<option value="">Choose a song...</option>
+</select>
+<form id="editTagsForm" hidden>
+<label for="editTitle">Title</label>
+<input id="editTitle" maxlength="500" required>
+<label for="editArtist">Artist</label>
+<input id="editArtist" maxlength="500" required>
+<label for="editAlbum">Album</label>
+<input id="editAlbum" maxlength="500">
+<label for="editYear">Year</label>
+<input id="editYear" maxlength="4" inputmode="numeric" placeholder="YYYY">
+<label for="editGenre">Genre</label>
+<input id="editGenre" maxlength="500">
+<button id="saveTagsButton" type="submit">Review and Save Tags</button>
+</form>
+<p id="editTagsMessage" class="small"></p>
+</section>
+
+<section id="recommendationsTab" class="tab-panel" hidden>
+<h3>Music Recommendations</h3>
+<p class="small">Music recommendations will appear here.</p>
+</section>
 
 <script>
 const accessKey = "{{ key }}";
+
+document.querySelectorAll(".tab-nav button").forEach(button => {
+    button.addEventListener("click", () => {
+        document.querySelectorAll(".tab-nav button").forEach(tab => {
+            tab.classList.toggle("active", tab === button);
+        });
+        document.querySelectorAll(".tab-panel").forEach(panel => {
+            panel.hidden = panel.id !== button.dataset.tab;
+        });
+    });
+});
 
 document.getElementById("searchForm").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -235,6 +336,160 @@ async function downloadSelected(video) {
     }
 }
 
+
+function renderTagReview(candidate) {
+    const host = document.getElementById("tagReview");
+    if (host.dataset.candidateId === String(candidate.id)) return;
+
+    host.dataset.candidateId = String(candidate.id);
+    host.replaceChildren();
+
+    const heading = document.createElement("h3");
+    heading.textContent = "Review proposed tags";
+    host.append(heading);
+
+    const form = document.createElement("form");
+    const fields = [
+        ["title", "Title", true],
+        ["artist", "Artist", true],
+        ["album", "Album", false],
+        ["release_date", "Year", false],
+        ["genre", "Genre", false]
+    ];
+
+    const inputs = {};
+    for (const [name, labelText, required] of fields) {
+        const label = document.createElement("label");
+        label.textContent = labelText;
+
+        const input = document.createElement("input");
+        input.name = name;
+        input.value = candidate[name] || "";
+        input.required = required;
+        input.maxLength = 500;
+
+        label.append(input);
+        form.append(label);
+        inputs[name] = input;
+    }
+
+    const button = document.createElement("button");
+    button.type = "submit";
+    button.textContent = "Approve & Write Tags";
+    form.append(button);
+
+    const note = document.createElement("p");
+    note.className = "small";
+    note.textContent = "Nothing is written until you approve.";
+    host.append(form, note);
+
+    form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        button.disabled = true;
+        button.textContent = "Writing and verifying...";
+
+        const metadata = {};
+        for (const [name] of fields) metadata[name] = inputs[name].value.trim();
+
+        try {
+            const response = await fetch("/approve-tags", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({
+                    key: accessKey,
+                    candidate_id: candidate.id,
+                    metadata
+                })
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "Tag writing failed.");
+
+            host.replaceChildren();
+            document.getElementById("message").textContent = result.message;
+            updateStatus();
+        } catch (error) {
+            note.textContent = error.message;
+            button.disabled = false;
+            button.textContent = "Approve & Write Tags";
+        }
+    });
+}
+
+async function loadLibrary() {
+    const message = document.getElementById("libraryMessage");
+    const host = document.getElementById("libraryList");
+
+    try {
+        const response = await fetch("/library?key=" + encodeURIComponent(accessKey));
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Could not load library.");
+
+        host.replaceChildren();
+        message.textContent = data.tracks.length + " songs in your library.";
+
+        const editSelect = document.getElementById("editTrackSelect");
+        const previousSelection = editSelect.value;
+        editSelect.replaceChildren();
+        const placeholder = document.createElement("option");
+        placeholder.value = "";
+        placeholder.textContent = "Choose a song...";
+        editSelect.append(placeholder);
+        data.tracks.forEach(track => {
+            const option = document.createElement("option");
+            option.value = track.id;
+            option.textContent = track.title + " — " + track.filename;
+            editSelect.append(option);
+        });
+        if ([...editSelect.options].some(option => option.value === previousSelection)) {
+            editSelect.value = previousSelection;
+        }
+
+        data.tracks.forEach(track => {
+            const card = document.createElement("div");
+            card.className = "card";
+
+            const details = document.createElement("div");
+            details.className = "details";
+
+            const heading = document.createElement("strong");
+            heading.textContent = track.title;
+
+            const filename = document.createElement("p");
+            filename.textContent = track.filename;
+
+            details.append(heading, filename);
+            const deleteButton = document.createElement("button");
+            deleteButton.textContent = "Delete";
+            deleteButton.style.background = "#b83232";
+            deleteButton.addEventListener("click", () => deleteTrack(track));
+            details.append(deleteButton);
+            card.append(details);
+            host.append(card);
+        });
+    } catch (error) {
+        message.textContent = error.message;
+    }
+}
+
+async function deleteTrack(track) {
+    if (!confirm("Permanently delete this MP3 from your music library?\\n\\n" + track.filename)) return;
+
+    const message = document.getElementById("libraryMessage");
+    try {
+        const response = await fetch("/delete", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({key: accessKey, track_id: track.id})
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Could not delete song.");
+        message.textContent = data.message;
+        await loadLibrary();
+    } catch (error) {
+        message.textContent = error.message;
+    }
+}
+
 async function updateStatus() {
     try {
         const response = await fetch("/status?key=" + encodeURIComponent(accessKey));
@@ -251,14 +506,116 @@ async function updateStatus() {
         document.getElementById("eta").textContent =
             data.eta ? "Time remaining: " + data.eta : "";
         document.getElementById("message").textContent = data.error || data.message;
+        const tagHost = document.getElementById("tagReview");
+        if (data.status === "tag_review" && data.candidates && data.candidates.length) {
+            renderTagReview(data.candidates[0]);
+        } else if (data.status === "tags_written" && data.tagging_result) {
+            tagHost.replaceChildren();
+            const result = document.createElement("pre");
+            result.textContent = "Tags written and verified:\\n" +
+                JSON.stringify(data.tagging_result.written, null, 2) +
+                "\\nBackup: " + data.tagging_result.backup_path;
+            tagHost.append(result);
+        }
     } catch (error) {
         document.getElementById("message").textContent =
             "Cannot connect to laptop";
     }
 }
 
+async function loadTrackTags() {
+    const select = document.getElementById("editTrackSelect");
+    const form = document.getElementById("editTagsForm");
+    const message = document.getElementById("editTagsMessage");
+    const trackId = select.value;
+
+    form.hidden = true;
+    form.reset();
+    message.textContent = "";
+    if (!trackId) return;
+
+    try {
+        const response = await fetch(
+            "/track-tags?key=" + encodeURIComponent(accessKey) +
+            "&track_id=" + encodeURIComponent(trackId)
+        );
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Could not read tags.");
+
+        document.getElementById("editTitle").value = data.tags.title;
+        document.getElementById("editArtist").value = data.tags.artist;
+        document.getElementById("editAlbum").value = data.tags.album;
+        document.getElementById("editYear").value = data.tags.year;
+        document.getElementById("editGenre").value = data.tags.genre;
+        form.hidden = false;
+        message.textContent = "Current tags loaded from " + data.filename;
+    } catch (error) {
+        message.textContent = error.message;
+    }
+}
+
+document.getElementById("editTrackSelect").addEventListener("change", loadTrackTags);
+
+document.getElementById("editTagsForm").addEventListener("submit", async event => {
+    event.preventDefault();
+
+    const trackId = document.getElementById("editTrackSelect").value;
+    if (!trackId) return;
+
+    const metadata = {
+        title: document.getElementById("editTitle").value.trim(),
+        artist: document.getElementById("editArtist").value.trim(),
+        album: document.getElementById("editAlbum").value.trim(),
+        year: document.getElementById("editYear").value.trim(),
+        genre: document.getElementById("editGenre").value.trim()
+    };
+
+    if (!metadata.title || !metadata.artist) {
+        alert("Title and Artist are required.");
+        return;
+    }
+    if (metadata.year && !/^\d{4}$/.test(metadata.year)) {
+        alert("Year must contain exactly four digits, or be left blank.");
+        return;
+    }
+
+    const summary = Object.entries(metadata)
+        .map(([field, value]) => field + ": " + (value || "(blank)"))
+        .join("\\n");
+
+    if (!confirm("Review the tags that will be written:\\n\\n" + summary +
+        "\\n\\nA timestamped backup will be created. Save these tags?")) return;
+
+    const button = document.getElementById("saveTagsButton");
+    const message = document.getElementById("editTagsMessage");
+    button.disabled = true;
+    message.textContent = "Saving and verifying tags...";
+
+    try {
+        const response = await fetch("/save-track-tags", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({
+                key: accessKey,
+                track_id: trackId,
+                metadata: metadata
+            })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Could not save tags.");
+
+        message.textContent = "Tags saved and verified. Backup: " + data.backup_path;
+        await loadLibrary();
+    } catch (error) {
+        message.textContent = error.message;
+    } finally {
+        button.disabled = false;
+    }
+});
+
 setInterval(updateStatus, 1000);
 updateStatus();
+loadLibrary();
 </script>
 
 <p class="small">Music is saved directly to your laptop.</p>
@@ -269,6 +626,92 @@ updateStatus();
 def update_job(**kwargs):
     with lock:
         job.update(kwargs)
+
+def register_downloaded_track(file_path):
+    path = Path(file_path).resolve()
+    music_root = Path(DOWNLOAD_DIR).resolve()
+
+    if not path.is_relative_to(music_root) or path.suffix.lower() != ".mp3" or not path.is_file():
+        raise ValueError("Downloaded MP3 path is invalid")
+
+    with get_connection() as connection:
+        connection.execute(
+            """INSERT INTO tracks (title, file_path, status, music_origin)
+               VALUES (?, ?, 'downloaded', 'unknown')
+               ON CONFLICT(file_path) DO NOTHING""",
+            (path.stem, str(path)),
+        )
+        row = connection.execute(
+            "SELECT id FROM tracks WHERE file_path = ?", (str(path),)
+        ).fetchone()
+
+        if row is None:
+            raise RuntimeError("Could not register downloaded track")
+
+        return row["id"]
+
+
+def prepare_tag_review(track_id):
+    try:
+        identify_track(track_id, save=True)
+    except Exception as error:
+        print("AcoustID identification error:", error)
+
+    with get_connection() as connection:
+        candidates = connection.execute(
+            """SELECT id, source, external_recording_id
+               FROM tagging_candidates
+               WHERE track_id = ? AND review_status = 'pending'
+               ORDER BY match_score DESC""",
+            (track_id,),
+        ).fetchall()
+
+        if not candidates:
+            connection.execute(
+                """INSERT OR IGNORE INTO tagging_candidates
+                   (track_id, source, external_recording_id, title,
+                    review_status, metadata_source)
+                   VALUES (?, 'manual', ?, ?, 'pending', 'manual')""",
+                (track_id, f"manual:{track_id}", ""),
+            )
+            candidates = connection.execute(
+                """SELECT id, source, external_recording_id FROM tagging_candidates
+                   WHERE track_id = ? AND review_status = 'pending'""",
+                (track_id,),
+            ).fetchall()
+
+    acoustid_candidate = next(
+        (candidate for candidate in candidates
+         if candidate["source"] == "acoustid"
+         and candidate["external_recording_id"]),
+        None,
+    )
+    if acoustid_candidate:
+        try:
+            enrich_candidate(acoustid_candidate["id"], save=True)
+        except Exception as error:
+            print("MusicBrainz enrichment error:", error)
+
+    with get_connection() as connection:
+        rows = connection.execute(
+            """SELECT id, source, title, artist, album, release_date,
+                      genre, match_score
+               FROM tagging_candidates
+               WHERE track_id = ? AND review_status = 'pending'
+               ORDER BY match_score DESC""",
+            (track_id,),
+        ).fetchall()
+
+    update_job(
+        status="tag_review",
+        progress=100,
+        speed="",
+        eta="",
+        track_id=track_id,
+        candidates=[dict(row) for row in rows],
+        message="Identification finished. Review the proposed tags before approving."
+    )
+
 
 def download_audio(url):
     update_job(
@@ -290,9 +733,12 @@ def download_audio(url):
         "--audio-format", "mp3",
         "--audio-quality", "0",
         "--no-playlist",
+        "--print", "after_move:filepath",
         "--output", DOWNLOAD_DIR + "/%(title)s.%(ext)s",
         url
     ]
+
+    final_path = None
 
     try:
         process = subprocess.Popen(
@@ -305,6 +751,10 @@ def download_audio(url):
 
         for line in process.stdout:
             print(line, end="", flush=True)
+
+            printed_path = line.strip()
+            if printed_path.startswith(DOWNLOAD_DIR + "/") and printed_path.lower().endswith(".mp3"):
+                final_path = printed_path
 
             if "Destination:" in line:
                 name = line.split("Destination:", 1)[1].strip()
@@ -333,11 +783,30 @@ def download_audio(url):
 
         result = process.wait()
 
-        if result == 0:
+        if result == 0 and final_path:
+            try:
+                track_id = register_downloaded_track(final_path)
+                update_job(
+                    status="identifying",
+                    progress=100,
+                    title=os.path.basename(final_path),
+                    track_id=track_id,
+                    downloaded_path=final_path,
+                    candidates=[],
+                    message="Download complete. Identifying the song..."
+                )
+                prepare_tag_review(track_id)
+            except Exception as error:
+                update_job(
+                    status="failed",
+                    message="Download completed, but tagging setup failed.",
+                    error=str(error)
+                )
+        elif result == 0:
             update_job(
-                status="completed",
-                progress=100,
-                message="Download completed! Check Jellyfin."
+                status="failed",
+                message="Download completed, but the final MP3 path was not detected.",
+                error="yt-dlp did not report its final MP3 path."
             )
         else:
             update_job(
@@ -433,6 +902,179 @@ def home():
         return "Access denied", 403
     return render_template_string(HTML, key=ACCESS_KEY)
 
+@app.route("/approve-tags", methods=["POST"])
+def approve_tags():
+    data = request.get_json(silent=True) or {}
+
+    if not secrets.compare_digest(data.get("key", ""), ACCESS_KEY):
+        return jsonify({"error": "Access denied"}), 403
+
+    try:
+        candidate_id = int(data.get("candidate_id"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid candidate."}), 400
+
+    metadata = data.get("metadata")
+    allowed_fields = ("title", "artist", "album", "release_date", "genre")
+    if not isinstance(metadata, dict):
+        return jsonify({"error": "Metadata is required."}), 400
+
+    metadata = {
+        field: metadata.get(field, "").strip()
+        for field in allowed_fields
+        if isinstance(metadata.get(field, ""), str)
+    }
+    if not metadata.get("title") or not metadata.get("artist"):
+        return jsonify({"error": "Title and Artist are required."}), 400
+    if any(len(value) > 500 for value in metadata.values()):
+        return jsonify({"error": "Metadata fields must be 500 characters or fewer."}), 400
+
+    with lock:
+        track_id = job.get("track_id")
+        review_active = job.get("status") == "tag_review"
+
+    if not track_id or not review_active:
+        return jsonify({"error": "There is no active tag review."}), 409
+
+    with get_connection() as connection:
+        candidate = connection.execute(
+            """SELECT id FROM tagging_candidates
+               WHERE id = ? AND track_id = ? AND review_status = 'pending'""",
+            (candidate_id, track_id),
+        ).fetchone()
+
+    if candidate is None:
+        return jsonify({"error": "This proposal is no longer pending."}), 404
+
+    try:
+        result = write_approved_candidate(candidate_id, metadata=metadata)
+        update_job(
+            status="tags_written",
+            tagging_result=result,
+            message="Tags written and verified successfully."
+        )
+        return jsonify({"message": "Tags written and verified successfully."})
+    except Exception as error:
+        print("Approved tag writing failed:", error)
+        return jsonify({"error": str(error)}), 400
+
+
+@app.route("/library")
+def library():
+    key = request.args.get("key", "")
+    if not secrets.compare_digest(key, ACCESS_KEY):
+        return jsonify({"error": "Access denied"}), 403
+
+    music_root = Path(DOWNLOAD_DIR).resolve()
+    tracks = []
+    with get_connection() as connection:
+        rows = connection.execute(
+            "SELECT id, title, file_path FROM tracks WHERE status IN (\u0027library\u0027, \u0027downloaded\u0027) AND file_path IS NOT NULL ORDER BY title COLLATE NOCASE"
+        ).fetchall()
+
+    for row in rows:
+        path = Path(row["file_path"])
+        try:
+            if path.is_symlink() or path.resolve().parent != music_root:
+                continue
+            if not path.is_file() or path.suffix.lower() != ".mp3":
+                continue
+            tracks.append({"id": row["id"], "title": row["title"], "filename": path.name})
+        except OSError:
+            continue
+    return jsonify({"tracks": tracks})
+
+
+@app.route("/track-tags")
+def track_tags():
+    key = request.args.get("key", "")
+    if not secrets.compare_digest(key, ACCESS_KEY):
+        return jsonify({"error": "Access denied"}), 403
+
+    try:
+        track_id = int(request.args.get("track_id", ""))
+        return jsonify(get_track_tags(track_id))
+    except (TypeError, ValueError) as error:
+        return jsonify({"error": str(error) or "Invalid track ID."}), 400
+    except Exception as error:
+        return jsonify({"error": str(error)}), 400
+
+
+@app.route("/save-track-tags", methods=["POST"])
+def save_manual_track_tags():
+    data = request.get_json(silent=True) or {}
+    key = data.get("key", "")
+    if not isinstance(key, str) or not secrets.compare_digest(key, ACCESS_KEY):
+        return jsonify({"error": "Access denied"}), 403
+
+    try:
+        track_id = int(data.get("track_id"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid track ID."}), 400
+
+    metadata = data.get("metadata")
+    if not isinstance(metadata, dict):
+        return jsonify({"error": "Metadata is required."}), 400
+
+    with lock:
+        if job["status"] in ("starting", "downloading", "converting", "identifying", "tag_review"):
+            return jsonify({"error": "A download or tagging operation is active. Please wait."}), 409
+        try:
+            result = save_track_tags(track_id, metadata)
+            return jsonify({
+                "message": "Tags saved and verified successfully.",
+                "backup_path": result["backup_path"],
+                "written": result["written"]
+            })
+        except Exception as error:
+            print("Manual tag editing failed:", error)
+            return jsonify({"error": str(error)}), 400
+
+
+@app.route("/delete", methods=["POST"])
+def delete_track():
+    data = request.get_json(silent=True) or {}
+    key = data.get("key", "")
+    if not isinstance(key, str) or not secrets.compare_digest(key, ACCESS_KEY):
+        return jsonify({"error": "Access denied"}), 403
+
+    try:
+        track_id = int(data.get("track_id"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid track ID."}), 400
+
+    with lock:
+        if job["status"] in ("starting", "downloading", "converting", "identifying", "tag_review"):
+            return jsonify({"error": "A download or tagging operation is active. Please wait."}), 409
+
+        music_root = Path(DOWNLOAD_DIR).resolve()
+        with get_connection() as connection:
+            row = connection.execute(
+                "SELECT file_path FROM tracks WHERE id = ? AND status IN (\u0027library\u0027, \u0027downloaded\u0027)",
+                (track_id,)
+            ).fetchone()
+
+            if row is None or not row["file_path"]:
+                return jsonify({"error": "Song not found in the library."}), 404
+
+            path = Path(row["file_path"])
+            try:
+                if path.is_symlink():
+                    return jsonify({"error": "Refusing to delete a symbolic link."}), 400
+                resolved = path.resolve()
+                if resolved.parent != music_root or resolved.suffix.lower() != ".mp3":
+                    return jsonify({"error": "Song path is outside the music library."}), 400
+                if resolved.exists():
+                    if not resolved.is_file():
+                        return jsonify({"error": "The library entry is not a regular file."}), 400
+                    resolved.unlink()
+                connection.execute("DELETE FROM tracks WHERE id = ?", (track_id,))
+            except OSError as error:
+                return jsonify({"error": "Could not delete song: " + str(error)}), 500
+
+    return jsonify({"message": "Song deleted and library database synchronized."})
+
+
 @app.route("/status")
 def status():
     key = request.args.get("key", "")
@@ -463,7 +1105,7 @@ def download():
         return "Please enter a supported YouTube URL.", 400
 
     with lock:
-        if job["status"] in ("downloading", "converting"):
+        if job["status"] in ("starting", "downloading", "converting", "identifying", "tag_review"):
             return "A download is already running. Please wait.", 409
 
         job.update({
@@ -485,5 +1127,22 @@ def download():
     return "Download started! Return to the downloader page to see progress."
 
 if __name__ == "__main__":
-    print("Your private access key is:", ACCESS_KEY)
+    initialize_database()
+    initialize_tagging_database()
+
+    print("\nYour private access key is:", ACCESS_KEY)
+    print("\nLaptop link:")
+    print("http://localhost:5000/?key=" + ACCESS_KEY)
+
+    tailscale = subprocess.run(
+        ["tailscale", "ip", "-4"],
+        capture_output=True,
+        text=True
+    )
+
+    if tailscale.returncode == 0 and tailscale.stdout.strip():
+        print("\nPhone link (Tailscale):")
+        print("http://" + tailscale.stdout.strip() + ":5000/?key=" + ACCESS_KEY)
+
+    print("\nMusic server is starting...")
     app.run(host="0.0.0.0", port=5000)

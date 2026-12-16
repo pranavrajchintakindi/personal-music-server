@@ -2,6 +2,6 @@
 
 source "$HOME/music-web-env/bin/activate"
 
-cd "$HOME"
+cd "$HOME/personal-music-server"
 
-python "$HOME/music-web.py"
+python "$HOME/personal-music-server/music-web.py"
