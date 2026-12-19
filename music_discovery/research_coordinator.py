@@ -10,6 +10,7 @@ from .candidate_evidence import (
     save_candidate_evidence,
     save_candidate_video,
 )
+from .research_agent import plan_research
 
 
 def _validate_limit(value, name, maximum):
@@ -260,5 +261,58 @@ def research_song(
 
     if not result["candidates"] and result["errors"]:
         result["status"] = "error"
+
+    return result
+
+
+def research_from_taste(max_results_per_query=5):
+    """Search the web using local-AI taste plans; results remain unverified."""
+
+    _validate_limit(max_results_per_query, "max_results_per_query", 20)
+    plan = plan_research()
+    result = {
+        "status": "completed",
+        "plan_status": plan["status"],
+        "summary": plan["summary"],
+        "unverified_leads": [],
+        "errors": [],
+    }
+    seen_urls = set()
+
+    for item in plan["research_queries"]:
+        query = item["query"]
+        try:
+            search_results = search_web(
+                query, max_results=max_results_per_query
+            )
+        except Exception as exc:
+            result["errors"].append({
+                "stage": "web_search",
+                "query": query,
+                "message": str(exc),
+            })
+            continue
+
+        if not isinstance(search_results, list):
+            continue
+
+        for search_result in search_results:
+            if not isinstance(search_result, dict):
+                continue
+            url = search_result.get("url")
+            if not isinstance(url, str) or not url.strip():
+                continue
+            key = url.strip().casefold()
+            if key in seen_urls:
+                continue
+            seen_urls.add(key)
+            result["unverified_leads"].append({
+                "query": query,
+                "reason": item["reason"],
+                "result": search_result,
+            })
+
+    if not result["unverified_leads"]:
+        result["status"] = "error" if result["errors"] else "no_results"
 
     return result
