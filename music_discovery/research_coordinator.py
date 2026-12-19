@@ -4,6 +4,7 @@ from .search_provider import search_web
 from .page_retriever import fetch_page
 from .music_metadata import search_recordings
 from .youtube_provider import search_youtube
+from .video_matcher import classify_video_match
 from .candidate_manager import save_candidate
 from .candidate_evidence import (
     save_candidate_evidence,
@@ -123,6 +124,8 @@ def research_song(
             "search_results_saved": 0,
             "pages_saved": 0,
             "videos_saved": 0,
+            "videos_skipped_mismatch": 0,
+            "videos_uncertain": 0,
         }
 
         result["candidates"].append(candidate_result)
@@ -227,6 +230,20 @@ def research_song(
             videos = []
 
         for video in videos:
+            match_status = classify_video_match(
+                recording_title,
+                recording_artist,
+                album,
+                video.get("title"),
+            )
+
+            if match_status == "mismatch":
+                candidate_result["videos_skipped_mismatch"] += 1
+                continue
+
+            if match_status == "uncertain":
+                candidate_result["videos_uncertain"] += 1
+
             video_result = save_candidate_video(
                 candidate_id,
                 video["video_id"],

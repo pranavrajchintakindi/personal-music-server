@@ -275,5 +275,37 @@ class ResearchCoordinatorTests(unittest.TestCase):
         self.save_candidate.assert_not_called()
 
 
+    def test_skips_video_with_conflicting_version(self):
+        self.search_recordings.return_value[0]["releases"][0]["title"] = (
+            "Studio Version"
+        )
+        self.search_youtube.return_value[0]["title"] = (
+            "Coldplay - Viva La Vida (Live)"
+        )
+
+        result = research_coordinator.research_song(
+            "Viva La Vida", "Coldplay"
+        )
+
+        candidate = result["candidates"][0]
+        self.assertEqual(candidate["videos_skipped_mismatch"], 1)
+        self.assertEqual(candidate["videos_saved"], 0)
+        self.save_video.assert_not_called()
+
+    def test_keeps_video_with_uncertain_version(self):
+        self.search_youtube.return_value[0]["title"] = (
+            "Coldplay - Viva La Vida (Live)"
+        )
+
+        result = research_coordinator.research_song(
+            "Viva La Vida", "Coldplay"
+        )
+
+        candidate = result["candidates"][0]
+        self.assertEqual(candidate["videos_uncertain"], 1)
+        self.assertEqual(candidate["videos_saved"], 1)
+        self.save_video.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()
