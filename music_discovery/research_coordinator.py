@@ -1,0 +1,247 @@
+"""Coordinate one bounded music-candidate research run."""
+
+from .search_provider import search_web
+from .page_retriever import fetch_page
+from .music_metadata import search_recordings
+from .youtube_provider import search_youtube
+from .candidate_manager import save_candidate
+from .candidate_evidence import (
+    save_candidate_evidence,
+    save_candidate_video,
+)
+
+
+def _validate_limit(value, name, maximum):
+    if (
+        not isinstance(value, int)
+        or isinstance(value, bool)
+        or not 1 <= value <= maximum
+    ):
+        raise ValueError(f"{name} must be between 1 and {maximum}.")
+
+
+def research_song(
+    title,
+    artist,
+    metadata_limit=5,
+    web_result_limit=3,
+    page_limit=2,
+    youtube_limit=5,
+):
+    """Research a song and save normalized candidates and their evidence.
+
+    This function never downloads audio or modifies music-library files.
+    Provider failures are recorded so other research stages can continue.
+    """
+
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("Title must not be empty.")
+
+    if not isinstance(artist, str) or not artist.strip():
+        raise ValueError("Artist must not be empty.")
+
+    title = title.strip()
+    artist = artist.strip()
+
+    _validate_limit(metadata_limit, "metadata_limit", 25)
+    _validate_limit(web_result_limit, "web_result_limit", 20)
+    _validate_limit(page_limit, "page_limit", 5)
+    _validate_limit(youtube_limit, "youtube_limit", 20)
+
+    result = {
+        "status": "completed",
+        "query": {"title": title, "artist": artist},
+        "candidates": [],
+        "errors": [],
+    }
+
+    try:
+        recordings = search_recordings(
+            title,
+            artist,
+            limit=metadata_limit,
+        )
+    except Exception as exc:
+        result["status"] = "error"
+        result["errors"].append({
+            "stage": "musicbrainz",
+            "message": str(exc),
+        })
+        return result
+
+    if not recordings:
+        result["status"] = "no_matches"
+        return result
+
+    for recording in recordings:
+        recording_title = recording.get("title")
+        recording_artist = recording.get("artist")
+        recording_id = recording.get("id")
+
+        if (
+            not isinstance(recording_title, str)
+            or not recording_title.strip()
+            or not isinstance(recording_artist, str)
+            or not recording_artist.strip()
+            or not isinstance(recording_id, str)
+            or not recording_id.strip()
+        ):
+            result["errors"].append({
+                "stage": "musicbrainz_normalization",
+                "message": "Skipped a recording with incomplete metadata.",
+            })
+            continue
+
+        releases = recording.get("releases") or []
+        first_release = releases[0] if releases else {}
+
+        album = first_release.get("title") if isinstance(first_release, dict) else None
+        release_date = first_release.get("date") if isinstance(first_release, dict) else None
+
+        saved = save_candidate(
+            recording_title,
+            recording_artist,
+            album=album,
+            release_date=release_date,
+            musicbrainz_recording_id=recording_id,
+            musicbrainz_score=recording.get("score"),
+        )
+
+        candidate_result = {
+            "title": recording_title,
+            "artist": recording_artist,
+            "musicbrainz_recording_id": recording_id,
+            "status": saved["status"],
+            "candidate_id": saved.get("candidate_id"),
+            "track_id": saved.get("track_id"),
+            "possible_library_matches": saved.get(
+                "possible_library_matches", []
+            ),
+            "possible_candidate_matches": saved.get(
+                "possible_candidate_matches", []
+            ),
+            "search_results_saved": 0,
+            "pages_saved": 0,
+            "videos_saved": 0,
+        }
+
+        result["candidates"].append(candidate_result)
+
+        # An exact library match is already present; don't research it again.
+        if saved["status"] == "already_in_library":
+            continue
+
+        candidate_id = saved.get("candidate_id")
+        if not isinstance(candidate_id, int):
+            result["errors"].append({
+                "stage": "candidate_storage",
+                "message": "Candidate storage returned no usable candidate ID.",
+                "recording_id": recording_id,
+            })
+            continue
+
+        musicbrainz_url = (
+            f"https://musicbrainz.org/recording/{recording_id}"
+        )
+        save_candidate_evidence(
+            candidate_id,
+            "musicbrainz",
+            musicbrainz_url,
+            source_title=recording_title,
+            source_text=(
+                f"Artist: {recording_artist}; "
+                f"MusicBrainz score: {recording.get('score')}"
+            ),
+        )
+
+        # Search separately for each recording so evidence is associated
+        # with the correct candidate rather than every result sharing one list.
+        query = f'"{recording_title}" "{recording_artist}" music'
+
+        try:
+            web_results = search_web(
+                query,
+                max_results=web_result_limit,
+            )
+        except Exception as exc:
+            result["errors"].append({
+                "stage": "web_search",
+                "recording_id": recording_id,
+                "message": str(exc),
+            })
+            web_results = []
+
+        pages_attempted = 0
+
+        for item in web_results:
+            evidence = save_candidate_evidence(
+                candidate_id,
+                "search_result",
+                item["url"],
+                source_title=item.get("title"),
+                source_text=item.get("content"),
+                source_engine=item.get("engine"),
+            )
+
+            if evidence["status"] == "saved":
+                candidate_result["search_results_saved"] += 1
+
+            if pages_attempted >= page_limit:
+                continue
+
+            pages_attempted += 1
+
+            try:
+                page = fetch_page(item["url"])
+            except Exception as exc:
+                result["errors"].append({
+                    "stage": "page_retrieval",
+                    "recording_id": recording_id,
+                    "url": item["url"],
+                    "message": str(exc),
+                })
+                continue
+
+            page_evidence = save_candidate_evidence(
+                candidate_id,
+                "webpage",
+                page["url"],
+                source_title=page.get("title"),
+                source_text=page.get("text"),
+            )
+
+            if page_evidence["status"] == "saved":
+                candidate_result["pages_saved"] += 1
+
+        try:
+            videos = search_youtube(
+                f'"{recording_title}" "{recording_artist}" official audio',
+                max_results=youtube_limit,
+            )
+        except Exception as exc:
+            result["errors"].append({
+                "stage": "youtube_search",
+                "recording_id": recording_id,
+                "message": str(exc),
+            })
+            videos = []
+
+        for video in videos:
+            video_result = save_candidate_video(
+                candidate_id,
+                video["video_id"],
+                video["title"],
+                video["url"],
+                channel=video.get("channel"),
+                duration_seconds=video.get("duration_seconds"),
+                thumbnail=video.get("thumbnail"),
+                channel_is_verified=video.get("channel_is_verified"),
+            )
+
+            if video_result["status"] == "saved":
+                candidate_result["videos_saved"] += 1
+
+    if not result["candidates"] and result["errors"]:
+        result["status"] = "error"
+
+    return result
