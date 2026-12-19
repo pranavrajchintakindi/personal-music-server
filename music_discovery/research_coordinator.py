@@ -11,6 +11,7 @@ from .candidate_evidence import (
     save_candidate_video,
 )
 from .research_agent import plan_research
+from .relevance_filter import filter_search_results
 
 
 def _validate_limit(value, name, maximum):
@@ -311,6 +312,16 @@ def research_from_taste(max_results_per_query=5):
                 "reason": item["reason"],
                 "result": search_result,
             })
+
+    if result["unverified_leads"]:
+        original_leads = result["unverified_leads"]
+        classified = filter_search_results([
+            lead["result"] for lead in original_leads
+        ])
+        result["unverified_leads"] = [
+            {**lead, "result": classified[index]}
+            for index, lead in enumerate(original_leads)
+        ]
 
     if not result["unverified_leads"]:
         result["status"] = "error" if result["errors"] else "no_results"

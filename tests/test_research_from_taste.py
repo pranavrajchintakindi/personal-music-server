@@ -6,11 +6,12 @@ from music_discovery import research_coordinator
 
 class ResearchFromTasteTests(unittest.TestCase):
 
+    @patch("music_discovery.research_coordinator.filter_search_results", side_effect=lambda results: [{**item, "relevance": "relevant", "relevance_reason": "Music discovery"} for item in results])
     @patch("music_discovery.research_coordinator.save_candidate")
     @patch("music_discovery.research_coordinator.search_web")
     @patch("music_discovery.research_coordinator.plan_research")
     def test_collects_and_deduplicates_unverified_leads(
-        self, plan, search, save_candidate
+        self, plan, search, save_candidate, filter_results
     ):
         plan.return_value = {
             "status": "ai",
@@ -30,11 +31,15 @@ class ResearchFromTasteTests(unittest.TestCase):
         self.assertEqual(result["plan_status"], "ai")
         self.assertEqual(len(result["unverified_leads"]), 1)
         self.assertEqual(result["unverified_leads"][0]["query"], "new Coldplay music")
+        self.assertEqual(result["unverified_leads"][0]["result"]["relevance"], "relevant")
+        self.assertEqual(result["unverified_leads"][0]["result"]["relevance_reason"], "Music discovery")
+        filter_results.assert_called_once()
         save_candidate.assert_not_called()
 
+    @patch("music_discovery.research_coordinator.filter_search_results", side_effect=lambda results: results)
     @patch("music_discovery.research_coordinator.search_web")
     @patch("music_discovery.research_coordinator.plan_research")
-    def test_continues_after_search_failure(self, plan, search):
+    def test_continues_after_search_failure(self, plan, search, filter_results):
         plan.return_value = {
             "status": "fallback",
             "summary": "Fallback plan",
