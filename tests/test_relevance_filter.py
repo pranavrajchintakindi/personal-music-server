@@ -127,7 +127,37 @@ class RelevanceFilterTests(unittest.TestCase):
 
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]["relevance"], "uncertain")
+    @patch("music_discovery.relevance_filter.chat_json")
+    def test_retries_only_missing_classifications(self, chat):
+        chat.side_effect = [
+            {"results": [
+                {"id": 0, "classification": "relevant", "reason": "Music."}
+            ]},
+            {"results": [
+                {"id": 1, "classification": "related", "reason": "Music guide."}
+            ]},
+        ]
 
+        results = relevance_filter.filter_search_results([
+            {"title": "New song"},
+            {"title": "Music guide"},
+        ])
+
+        self.assertEqual(chat.call_count, 2)
+        self.assertEqual(results[0]["relevance"], "relevant")
+        self.assertEqual(results[1]["relevance"], "related")
+
+    @patch("music_discovery.relevance_filter.chat_json")
+    def test_does_not_retry_when_ollama_fails(self, chat):
+        from music_discovery.ollama_client import OllamaError
+        chat.side_effect = OllamaError("Unavailable")
+
+        results = relevance_filter.filter_search_results([
+            {"title": "Music article"}
+        ])
+
+        self.assertEqual(chat.call_count, 1)
+        self.assertEqual(results[0]["relevance"], "uncertain")
 
 if __name__ == "__main__":
     unittest.main()

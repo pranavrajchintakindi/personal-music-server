@@ -6,6 +6,7 @@ from .ollama_client import chat_json, OllamaError
 
 
 MAX_BATCH_SIZE = 10
+RETRY_BATCH_SIZE = 2
 MAX_TITLE_LENGTH = 200
 MAX_CONTENT_LENGTH = 600
 CLASSIFICATIONS = {"relevant", "related", "irrelevant", "uncertain"}
@@ -42,15 +43,24 @@ Rules:
 """
 
 
-def _classify_batch(batch):
+def _classify_batch_once(batch):
     """Ask local Ollama to classify one bounded batch."""
 
     safe_results = []
+
     for index, result in batch:
         safe_results.append({
             "id": index,
-            "title": (result.get("title") if isinstance(result.get("title"), str) else "")[:MAX_TITLE_LENGTH],
-            "description": (result.get("content") if isinstance(result.get("content"), str) else "")[:MAX_CONTENT_LENGTH],
+            "title": (
+                result.get("title")
+                if isinstance(result.get("title"), str)
+                else ""
+            )[:MAX_TITLE_LENGTH],
+            "description": (
+                result.get("content")
+                if isinstance(result.get("content"), str)
+                else ""
+            )[:MAX_CONTENT_LENGTH],
         })
 
     try:
@@ -59,9 +69,10 @@ def _classify_batch(batch):
             json.dumps({"results": safe_results}, ensure_ascii=False),
         )
     except (OllamaError, ValueError):
-        return {}
+        return None
 
     raw_results = response.get("results")
+
     if not isinstance(raw_results, list):
         return {}
 
@@ -95,6 +106,33 @@ def _classify_batch(batch):
     return validated
 
 
+def _classify_batch(batch):
+    """Retry unclassified results once, using smaller batches."""
+
+    classified = _classify_batch_once(batch)
+
+    # None means Ollama failed; do not retry.
+    if classified is None:
+        return {}
+
+    missing = [
+        (index, result)
+        for index, result in batch
+        if index not in classified
+    ]
+
+    # Retry missing results in smaller batches, only once.
+    for start in range(0, len(missing), RETRY_BATCH_SIZE):
+        retry_batch = missing[start:start + RETRY_BATCH_SIZE]
+
+        retry_results = _classify_batch_once(retry_batch)
+
+        if retry_results:
+            classified.update(retry_results)
+
+    return classified
+
+
 def filter_search_results(results):
     """Return copied results with conservative relevance labels."""
 
@@ -106,13 +144,18 @@ def filter_search_results(results):
     for start in range(0, len(results), MAX_BATCH_SIZE):
         batch = [
             (index, result)
-            for index, result in enumerate(results[start:start + MAX_BATCH_SIZE], start)
+            for index, result in enumerate(
+                results[start:start + MAX_BATCH_SIZE],
+                start,
+            )
             if isinstance(result, dict)
         ]
+
         if batch:
             classified.update(_classify_batch(batch))
 
     output = []
+
     for index, result in enumerate(results):
         if not isinstance(result, dict):
             continue
@@ -121,6 +164,7 @@ def filter_search_results(results):
             "classification": "uncertain",
             "reason": "No valid AI classification was available.",
         })
+
         output.append({
             **result,
             "relevance": decision["classification"],
