@@ -9,7 +9,8 @@ def sample_profile():
         "baseline": {
             "eligible_track_count": 12,
             "tracks": [
-                {"id": 987, "title": "Private Song", "artist": "Private Artist"}
+                {"id": 987, "title": "Private Song", "artist": "Private Artist",
+                 "musicbrainz_recording_id": "private-recording-id"}
             ],
             "artists": [
                 {"artist": "Coldplay", "track_count": 5},
@@ -41,6 +42,7 @@ class ResearchAgentTests(unittest.TestCase):
         self.assertNotIn("Private Song", serialized)
         self.assertNotIn("Private Artist", serialized)
         self.assertNotIn("987", serialized)
+        self.assertNotIn("private-recording-id", serialized)
         self.assertNotIn("records", serialized)
 
     def test_rejects_invalid_profile(self):

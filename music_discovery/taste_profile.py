@@ -89,6 +89,7 @@ def build_taste_profile():
                     "album": track["album"],
                     "genre": track["genre"],
                     "status": track["status"],
+                    "musicbrainz_recording_id": track["musicbrainz_recording_id"],
                 }
                 for track in eligible
             ],
