@@ -53,9 +53,27 @@ class ResearchAgentTests(unittest.TestCase):
         summary = research_agent.build_safe_taste_summary(sample_profile())
         queries = research_agent._fallback_queries(summary)
 
-        self.assertEqual(len(queries), 4)
+        self.assertEqual(len(queries), 5)
         self.assertIn("Coldplay", queries[0]["query"])
-        self.assertIn("Alternative Rock", queries[2]["query"])
+        self.assertIn("Alternative Rock", queries[3]["query"])
+        self.assertIn("Pop", queries[4]["query"])
+        self.assertEqual(
+            len({item["query"].casefold() for item in queries}),
+            len(queries),
+        )
+
+    def test_fallback_fills_discovery_directions_without_genres(self):
+        profile = sample_profile()
+        profile["baseline"]["genres"] = []
+
+        summary = research_agent.build_safe_taste_summary(profile)
+        queries = research_agent._fallback_queries(summary)
+
+        self.assertEqual(len(queries), 5)
+        self.assertIn("Coldplay", queries[0]["query"])
+        self.assertTrue(any("similar to" in item["query"] for item in queries))
+        self.assertTrue(any("emerging" in item["query"] for item in queries))
+        self.assertTrue(all("Alternative Rock" not in item["query"] for item in queries))
 
     def test_validates_model_plan(self):
         result = research_agent._validate_plan({
