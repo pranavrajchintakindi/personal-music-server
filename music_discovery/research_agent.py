@@ -148,7 +148,25 @@ def _fallback_queries(summary):
             "Discover new artists in a familiar genre.",
         )
 
-    # Fill missing genre slots with broader artist-anchored discovery.
+    # Use additional familiar artists as anchors when genre data is absent
+    # or leaves room for more searches.
+    for index, item in enumerate(artists[2:], start=2):
+        if len(queries) >= MAX_QUERIES:
+            break
+
+        artist = item["artist"]
+        if index == 3:
+            add(
+                f"emerging music artists and new releases for fans of {artist}",
+                "Explore emerging artists through another familiar artist.",
+            )
+        else:
+            add(
+                f"artists similar to {artist} with recent songs",
+                "Discover different artists related to familiar music.",
+            )
+
+    # Fill any remaining slots with broader searches using multiple anchors.
     if artists and len(queries) < MAX_QUERIES:
         first_artist = artists[0]["artist"]
 

@@ -75,6 +75,23 @@ class ResearchAgentTests(unittest.TestCase):
         self.assertTrue(any("emerging" in item["query"] for item in queries))
         self.assertTrue(all("Alternative Rock" not in item["query"] for item in queries))
 
+    def test_fallback_uses_more_artist_anchors_without_genres(self):
+        summary = research_agent.build_safe_taste_summary(sample_profile())
+        summary["top_genres"] = []
+        summary["top_artists"] = [
+            {"artist": "Artist One", "count": 6},
+            {"artist": "Artist Two", "count": 5},
+            {"artist": "Artist Three", "count": 4},
+            {"artist": "Artist Four", "count": 3},
+        ]
+
+        queries = research_agent._fallback_queries(summary)
+        combined = " ".join(item["query"] for item in queries)
+
+        self.assertEqual(len(queries), 5)
+        for artist in ("Artist One", "Artist Two", "Artist Three", "Artist Four"):
+            self.assertIn(artist, combined)
+
     def test_validates_model_plan(self):
         result = research_agent._validate_plan({
             "summary": "Explore familiar and new music.",
