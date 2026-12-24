@@ -11,6 +11,11 @@ from urllib.parse import urlparse
 
 TAGGING_DIR = os.path.expanduser("~/personal-music-server/music_discovery")
 sys.path.insert(0, TAGGING_DIR)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from music_discovery.config import load_project_env
+
+load_project_env()
 
 from tagging_acoustid import identify_track
 from tagging_musicbrainz import enrich_candidate

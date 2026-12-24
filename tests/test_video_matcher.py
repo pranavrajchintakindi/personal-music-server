@@ -83,6 +83,24 @@ class VideoMatcherTests(unittest.TestCase):
             "uncertain",
         )
 
+    def test_matches_japanese_title_and_artist(self):
+        self.assertEqual(
+            classify_video_match(
+                "夜に駆ける", "YOASOBI", None,
+                "YOASOBI「夜に駆ける」Official Music Video",
+            ),
+            "match",
+        )
+
+    def test_japanese_version_label_is_detected(self):
+        self.assertEqual(
+            classify_video_match(
+                "夜に駆ける", "YOASOBI", None,
+                "YOASOBI「夜に駆ける」ライブ",
+            ),
+            "uncertain",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

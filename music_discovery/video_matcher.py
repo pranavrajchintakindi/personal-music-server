@@ -5,14 +5,14 @@ import unicodedata
 
 
 VERSION_GROUPS = {
-    "live": {"live", "concert"},
-    "studio": {"studio"},
-    "acoustic": {"acoustic", "unplugged"},
-    "remix": {"remix", "remixed"},
-    "remaster": {"remaster", "remastered"},
-    "instrumental": {"instrumental"},
-    "karaoke": {"karaoke"},
-    "cover": {"cover"},
+    "live": {"live", "concert", "ライブ"},
+    "studio": {"studio", "スタジオ"},
+    "acoustic": {"acoustic", "unplugged", "アコースティック"},
+    "remix": {"remix", "remixed", "リミックス"},
+    "remaster": {"remaster", "remastered", "リマスター"},
+    "instrumental": {"instrumental", "インスト"},
+    "karaoke": {"karaoke", "カラオケ"},
+    "cover": {"cover", "カバー"},
 }
 
 
@@ -21,7 +21,7 @@ def _tokens(value):
         return set()
 
     normalized = unicodedata.normalize("NFKC", value).casefold()
-    return set(re.findall(r"[a-z0-9]+", normalized))
+    return set(re.findall(r"[^\W_]+", normalized, flags=re.UNICODE))
 
 
 def _version_types(*values):
