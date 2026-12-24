@@ -288,10 +288,18 @@ def research_song(
     return result
 
 
-def research_from_taste(max_results_per_query=5):
+def research_from_taste(max_results_per_query=5, progress_callback=None):
     """Search the web using local-AI taste plans; results remain unverified."""
 
     _validate_limit(max_results_per_query, "max_results_per_query", 20)
+    if progress_callback is not None and not callable(progress_callback):
+        raise ValueError("progress_callback must be callable.")
+
+    def report(message):
+        if progress_callback is not None:
+            progress_callback(message)
+
+    report("Preparing a taste-based search plan with local Ollama…")
     plan = plan_research()
     result = {
         "status": "completed",
@@ -302,8 +310,10 @@ def research_from_taste(max_results_per_query=5):
     }
     seen_urls = set()
 
-    for item in plan["research_queries"]:
+    total_queries = len(plan["research_queries"])
+    for query_index, item in enumerate(plan["research_queries"], start=1):
         query = item["query"]
+        report(f"Searching the web ({query_index}/{total_queries})…")
         try:
             search_results = search_web(
                 query, max_results=max_results_per_query
@@ -337,6 +347,7 @@ def research_from_taste(max_results_per_query=5):
 
     if result["unverified_leads"]:
         original_leads = result["unverified_leads"]
+        report(f"Classifying {len(original_leads)} live results with local Ollama…")
         classified = filter_search_results(
             [lead["result"] for lead in original_leads],
             contexts=[
@@ -355,7 +366,11 @@ def research_from_taste(max_results_per_query=5):
     return result
 
 
-def discover_from_taste(max_results_per_query=5, candidate_limit=8):
+def discover_from_taste(
+    max_results_per_query=5,
+    candidate_limit=8,
+    progress_callback=None,
+):
     """Research live taste leads, verify song identity, and save candidates.
 
     Ollama extraction is only a lead. A MusicBrainz result with a strong score
@@ -363,7 +378,16 @@ def discover_from_taste(max_results_per_query=5, candidate_limit=8):
     """
     _validate_limit(max_results_per_query, "max_results_per_query", 20)
     _validate_limit(candidate_limit, "candidate_limit", 12)
-    research = research_from_taste(max_results_per_query)
+    if progress_callback is not None and not callable(progress_callback):
+        raise ValueError("progress_callback must be callable.")
+
+    def report(message):
+        if progress_callback is not None:
+            progress_callback(message)
+
+    research = research_from_taste(
+        max_results_per_query, progress_callback=progress_callback
+    )
     result = {
         "status": research["status"],
         "plan_status": research.get("plan_status"),
@@ -373,17 +397,22 @@ def discover_from_taste(max_results_per_query=5, candidate_limit=8):
         "uncertain": [],
         "errors": list(research.get("errors", [])),
     }
+    report("Extracting named songs and artists with local Ollama…")
     extracted = extract_discovery_candidates(research.get("unverified_leads", []))
     result["suggestions_checked"] = len(extracted)
     seen = set()
 
-    for suggestion in extracted:
+    for suggestion_index, suggestion in enumerate(extracted, start=1):
         if result["candidates_saved"] >= candidate_limit:
             break
         key = (normalize_text(suggestion["title"]), normalize_text(suggestion["artist"]))
         if key in seen:
             continue
         seen.add(key)
+        report(
+            f"Verifying song identity with MusicBrainz "
+            f"({suggestion_index}/{len(extracted)})…"
+        )
         try:
             recordings = search_recordings(
                 suggestion["title"], suggestion["artist"], limit=5

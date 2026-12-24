@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest.mock import patch
 
@@ -59,6 +60,48 @@ class ResearchAgentTests(unittest.TestCase):
 
         self.assertEqual(result, [])
         chat.assert_not_called()
+
+    @patch("music_discovery.research_agent.chat_json")
+    def test_can_extract_explicit_tracks_from_related_discovery_sources(self, chat):
+        chat.return_value = {"candidates": []}
+        result = research_agent.extract_discovery_candidates([{
+            "query": "new artists",
+            "result": {
+                "title": "New artist guide naming a track and performer",
+                "content": "Background and discovery resource.",
+                "url": "https://example.com/guide",
+                "relevance": "related",
+            },
+        }])
+
+        self.assertEqual(result, [])
+        chat.assert_called_once()
+
+    @patch("music_discovery.research_agent.chat_json")
+    def test_extraction_balances_query_sources_and_bounds_model_input(self, chat):
+        chat.return_value = {"candidates": []}
+        leads = []
+        for query_index in range(5):
+            for result_index in range(10):
+                leads.append({
+                    "query": f"discovery query {query_index}",
+                    "result": {
+                        "title": f"Article {query_index}-{result_index}",
+                        "content": "Music discovery evidence. " * 20,
+                        "url": f"https://example.com/{query_index}-{result_index}",
+                        "relevance": "relevant",
+                    },
+                })
+
+        research_agent.extract_discovery_candidates(leads)
+
+        payload = json.loads(chat.call_args.args[1])
+        self.assertLessEqual(len(payload["results"]), 40)
+        self.assertLessEqual(len(chat.call_args.args[1]), 9000)
+        self.assertEqual(
+            {item["query"] for item in payload["results"]},
+            {f"discovery query {index}" for index in range(5)},
+        )
 
     def test_safe_summary_excludes_track_records_and_ids(self):
         summary = research_agent.build_safe_taste_summary(sample_profile())

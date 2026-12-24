@@ -5,6 +5,24 @@ from music_discovery import research_coordinator
 
 
 class DiscoverFromTasteTests(unittest.TestCase):
+    @patch("music_discovery.research_coordinator.extract_discovery_candidates", return_value=[])
+    @patch("music_discovery.research_coordinator.research_from_taste")
+    def test_reports_progress_for_background_ui(self, research, extract):
+        research.return_value = {
+            "status": "no_results", "plan_status": "ai",
+            "unverified_leads": [], "errors": [],
+        }
+        updates = []
+        progress = updates.append
+
+        result = research_coordinator.discover_from_taste(
+            progress_callback=progress
+        )
+
+        self.assertEqual(result["status"], "no_results")
+        self.assertTrue(any("Extracting" in item for item in updates))
+        self.assertIs(research.call_args.kwargs["progress_callback"], progress)
+
     @patch("music_discovery.research_coordinator.save_candidate_evidence")
     @patch("music_discovery.research_coordinator.save_candidate")
     @patch("music_discovery.research_coordinator.search_recordings")

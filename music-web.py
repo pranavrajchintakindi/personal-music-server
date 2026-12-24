@@ -37,6 +37,7 @@ recommendation_research_job = {
     "status": "idle",
     "result": None,
     "error": "",
+    "stage": "",
 }
 
 job = {
@@ -273,7 +274,7 @@ async function researchRecommendations() {
         });
         let data = await response.json();
         if (!response.ok) throw new Error(data.error || "Research failed.");
-        message.textContent = "Research is running. Live checks can take a few minutes...";
+        message.textContent = data.stage || "Research is running; live checks can take a few minutes…";
         while (data.status === "running") {
             await new Promise(resolve => setTimeout(resolve, 2000));
             const statusResponse = await fetch(
@@ -281,6 +282,9 @@ async function researchRecommendations() {
             );
             data = await statusResponse.json();
             if (!statusResponse.ok) throw new Error(data.error || "Could not check research status.");
+            if (data.status === "running" && data.stage) {
+                message.textContent = data.stage;
+            }
         }
         if (data.status === "failed") throw new Error(data.error || "Research failed.");
         data = data.result || data;
@@ -1241,6 +1245,7 @@ def research_recommendations():
             }), 202
         recommendation_research_job.update({
             "status": "running", "result": None, "error": "",
+            "stage": "Starting live research…",
         })
 
     worker = threading.Thread(
@@ -1253,6 +1258,7 @@ def research_recommendations():
         with recommendation_research_lock:
             recommendation_research_job.update({
                 "status": "failed", "error": str(error),
+                "stage": "",
             })
         return jsonify({"status": "failed", "error": "Could not start research."}), 500
     return jsonify({"status": "running"}), 202
@@ -1260,10 +1266,15 @@ def research_recommendations():
 
 def run_recommendation_research():
     try:
-        result = discover_from_taste()
+        result = discover_from_taste(
+            max_results_per_query=10,
+            candidate_limit=12,
+            progress_callback=update_recommendation_research_stage,
+        )
         with recommendation_research_lock:
             recommendation_research_job.update({
                 "status": "completed", "result": result, "error": "",
+                "stage": "Research complete.",
             })
     except Exception as error:
         print("Recommendation research error:", error)
@@ -1271,7 +1282,14 @@ def run_recommendation_research():
             recommendation_research_job.update({
                 "status": "failed", "result": None,
                 "error": "Could not research music. Check laptop terminal.",
+                "stage": "",
             })
+
+
+def update_recommendation_research_stage(message):
+    with recommendation_research_lock:
+        if recommendation_research_job["status"] == "running":
+            recommendation_research_job["stage"] = str(message)[:200]
 
 
 @app.route("/recommendations/research/status")
