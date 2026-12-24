@@ -252,13 +252,25 @@ class ResearchAgentTests(unittest.TestCase):
 
     @patch("music_discovery.research_agent.chat_json")
     @patch("music_discovery.research_agent.search_web")
-    def test_falls_back_when_live_search_has_no_results(self, search, chat):
+    def test_still_calls_ollama_when_preliminary_search_has_no_results(self, search, chat):
         search.return_value = []
+        chat.return_value = {
+            "summary": "Explore new music.",
+            "research_queries": [
+                {"query": "emerging artists", "reason": "Find discoveries."}
+            ],
+        }
 
-        result = research_agent.plan_research(sample_profile())
+        updates = []
+        result = research_agent.plan_research(
+            sample_profile(), progress_callback=updates.append
+        )
 
-        self.assertEqual(result["status"], "fallback")
-        chat.assert_not_called()
+        self.assertEqual(result["status"], "ai")
+        chat.assert_called_once()
+        self.assertEqual(result["research_queries"][0]["query"], "emerging artists")
+        self.assertTrue(any("Sending" in update and "Windows Ollama" in update
+                            for update in updates))
 
     def test_sanitizes_and_bounds_live_results(self):
         results = research_agent._sanitize_live_results([{
@@ -284,6 +296,7 @@ class ResearchAgentTests(unittest.TestCase):
         result = research_agent.plan_research(sample_profile())
 
         self.assertEqual(result["status"], "fallback")
+        self.assertIn("did not answer", result["ai_message"])
         self.assertGreater(len(result["research_queries"]), 0)
 
     @patch("music_discovery.research_agent.chat_json")

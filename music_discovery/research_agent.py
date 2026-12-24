@@ -358,8 +358,12 @@ def _sanitize_live_results(results):
     return safe_results
 
 
-def plan_research(profile=None):
+def plan_research(profile=None, progress_callback=None):
     """Ground local-AI research planning in bounded live internet results."""
+
+    def report(message):
+        if progress_callback is not None:
+            progress_callback(message)
 
     if profile is None:
         profile = build_taste_profile()
@@ -377,7 +381,9 @@ def plan_research(profile=None):
         return {"status": "fallback", **fallback}
 
     live_results = []
-    for item in _initial_live_queries(safe_summary):
+    seed_queries = _initial_live_queries(safe_summary)
+    for index, item in enumerate(seed_queries, start=1):
+        report(f"Gathering live music evidence ({index}/{len(seed_queries)})…")
         try:
             results = search_web(item["query"], max_results=3)
         except Exception as exc:
@@ -396,11 +402,6 @@ def plan_research(profile=None):
 
     safe_live_results = _sanitize_live_results(live_results)
 
-    # Do not label an AI plan as internet-grounded when no live evidence arrived.
-    if not safe_live_results:
-        logger.warning("No usable live search results; using fallback research plan.")
-        return {"status": "fallback", **fallback}
-
     planner_input = {
         "current_date": date.today().isoformat(),
         "taste_summary": safe_summary,
@@ -408,6 +409,7 @@ def plan_research(profile=None):
     }
 
     try:
+        report("Sending your taste profile and live evidence to Windows Ollama…")
         response = chat_json(
             SYSTEM_PROMPT,
             json.dumps(planner_input, ensure_ascii=False),
@@ -415,12 +417,25 @@ def plan_research(profile=None):
         validated = _validate_plan(response)
 
         if validated:
+            report("Windows Ollama returned a personalized research plan.")
             return {"status": "ai", **validated}
 
     except (OllamaError, ValueError) as exc:
         logger.warning("Ollama research planning failed (%s); using fallback.", type(exc).__name__)
+        report("Windows Ollama did not answer; continuing with fallback searches.")
+        return {
+            "status": "fallback",
+            "ai_message": f"Windows Ollama did not answer: {exc}",
+            **fallback,
+        }
     else:
         logger.warning("Ollama returned a research plan that failed validation; using fallback.")
+        report("Windows Ollama returned an unusable plan; continuing with fallback searches.")
+        return {
+            "status": "fallback",
+            "ai_message": "Windows Ollama answered with an unusable research plan.",
+            **fallback,
+        }
 
     return {"status": "fallback", **fallback}
 

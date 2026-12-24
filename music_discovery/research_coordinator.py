@@ -300,11 +300,13 @@ def research_from_taste(max_results_per_query=5, progress_callback=None):
             progress_callback(message)
 
     report("Preparing a taste-based search plan with local Ollama…")
-    plan = plan_research()
+    plan = plan_research(progress_callback=progress_callback)
     result = {
         "status": "completed",
         "plan_status": plan["status"],
+        "ai_message": plan.get("ai_message", ""),
         "summary": plan["summary"],
+        "research_queries": plan["research_queries"],
         "unverified_leads": [],
         "errors": [],
     }
@@ -391,6 +393,9 @@ def discover_from_taste(
     result = {
         "status": research["status"],
         "plan_status": research.get("plan_status"),
+        "ai_message": research.get("ai_message", ""),
+        "research_summary": research.get("summary", ""),
+        "research_queries": research.get("research_queries", []),
         "leads_seen": len(research.get("unverified_leads", [])),
         "candidates_saved": 0,
         "already_present": 0,

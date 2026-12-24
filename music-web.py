@@ -43,6 +43,7 @@ recommendation_research_job = {
     "result": None,
     "error": "",
     "stage": "",
+    "progress": 0,
 }
 
 job = {
@@ -239,6 +240,12 @@ placeholder="Enter song name or artist" required maxlength="100">
 <p id="recommendationMessage" class="small">Open this tab to load recommendations from your researched music candidates.</p>
 <button id="refreshRecommendations" type="button">Refresh recommendations</button>
 <button id="researchRecommendations" type="button">Research new discoveries</button>
+<div class="bar" id="researchProgressBar" role="progressbar"
+     aria-label="Recommendation research progress" aria-valuemin="0"
+     aria-valuemax="100" aria-valuenow="0" hidden>
+<div class="fill" id="researchProgressFill"></div>
+</div>
+<p id="researchStage" class="small" aria-live="polite"></p>
 <div id="recommendationResults"></div>
 </section>
 
@@ -255,6 +262,7 @@ document.querySelectorAll(".tab-nav button").forEach(button => {
         });
         if (button.dataset.tab === "recommendationsTab") {
             loadRecommendations();
+            resumeRecommendationResearch();
         }
     });
 });
@@ -270,16 +278,23 @@ document.getElementById("researchRecommendations").addEventListener(
 async function researchRecommendations() {
     const button = document.getElementById("researchRecommendations");
     const message = document.getElementById("recommendationMessage");
+    const progressBar = document.getElementById("researchProgressBar");
+    const progressFill = document.getElementById("researchProgressFill");
+    const stage = document.getElementById("researchStage");
+    progressBar.hidden = false;
+    progressFill.style.width = "2%";
+    progressBar.setAttribute("aria-valuenow", "2");
+    stage.textContent = "Starting research on the music server…";
     button.disabled = true;
     button.textContent = "Researching live music leads...";
-    message.textContent = "Starting live search, local AI analysis, and identity checks...";
+    message.textContent = "Connecting to Windows Ollama and preparing live music research…";
     try {
         const response = await fetch("/recommendations/research?key=" + encodeURIComponent(accessKey), {
             method: "POST"
         });
         let data = await response.json();
         if (!response.ok) throw new Error(data.error || "Research failed.");
-        message.textContent = data.stage || "Research is running; live checks can take a few minutes…";
+        updateResearchProgress(data);
         while (data.status === "running") {
             await new Promise(resolve => setTimeout(resolve, 2000));
             const statusResponse = await fetch(
@@ -287,16 +302,21 @@ async function researchRecommendations() {
             );
             data = await statusResponse.json();
             if (!statusResponse.ok) throw new Error(data.error || "Could not check research status.");
-            if (data.status === "running" && data.stage) {
-                message.textContent = data.stage;
-            }
+            updateResearchProgress(data);
         }
         if (data.status === "failed") throw new Error(data.error || "Research failed.");
         data = data.result || data;
+        progressFill.style.width = "100%";
+        progressBar.setAttribute("aria-valuenow", "100");
+        stage.textContent = data.plan_status === "ai"
+            ? "Windows Ollama completed the personalized research plan."
+            : (data.ai_message || "Windows Ollama was unavailable; fallback research was used.");
         message.textContent = data.candidates_saved + " verified candidate(s) added; " +
             data.already_present + " already in your library or saved. " +
-            data.uncertain.length + " uncertain lead(s) were left out.";
+            data.uncertain.length + " uncertain lead(s) were left out." +
+            (data.errors.length ? " " + data.errors.length + " source check(s) failed." : "");
         await loadRecommendations();
+        renderResearchOutput(data);
         if (data.uncertain.length) {
             const host = document.getElementById("recommendationResults");
             const heading = document.createElement("h4");
@@ -332,11 +352,94 @@ async function researchRecommendations() {
             }
         }
     } catch (error) {
+        stage.textContent = "Research stopped.";
         message.textContent = error.message;
+        progressBar.hidden = true;
     } finally {
         button.disabled = false;
         button.textContent = "Research new discoveries";
     }
+}
+
+async function resumeRecommendationResearch() {
+    const progressBar = document.getElementById("researchProgressBar");
+    const button = document.getElementById("researchRecommendations");
+    try {
+        const response = await fetch(
+            "/recommendations/research/status?key=" + encodeURIComponent(accessKey)
+        );
+        let data = await response.json();
+        if (!response.ok || data.status !== "running") return;
+        button.disabled = true;
+        button.textContent = "Researching live music leads...";
+        progressBar.hidden = false;
+        updateResearchProgress(data);
+        while (data.status === "running") {
+            await new Promise(resolve => setTimeout(resolve, 2000));
+            const statusResponse = await fetch(
+                "/recommendations/research/status?key=" + encodeURIComponent(accessKey)
+            );
+            data = await statusResponse.json();
+            if (!statusResponse.ok) throw new Error(data.error || "Could not check research status.");
+            updateResearchProgress(data);
+        }
+        if (data.status === "completed") {
+            const result = data.result || {};
+            document.getElementById("recommendationMessage").textContent =
+                result.candidates_saved + " verified candidate(s) added; " +
+                result.already_present + " already in your library or saved.";
+            await loadRecommendations();
+            renderResearchOutput(result);
+        } else if (data.status === "failed") {
+            document.getElementById("recommendationMessage").textContent =
+                data.error || "Research failed. Check the music server terminal.";
+        }
+    } catch (error) {
+        document.getElementById("recommendationMessage").textContent = error.message;
+    } finally {
+        button.disabled = false;
+        button.textContent = "Research new discoveries";
+    }
+}
+
+function updateResearchProgress(data) {
+    const message = document.getElementById("recommendationMessage");
+    const stage = document.getElementById("researchStage");
+    const progressBar = document.getElementById("researchProgressBar");
+    const progressFill = document.getElementById("researchProgressFill");
+    const progress = Math.max(0, Math.min(100, Number(data.progress) || 0));
+    progressBar.hidden = false;
+    progressFill.style.width = progress + "%";
+    progressBar.setAttribute("aria-valuenow", String(progress));
+    stage.textContent = data.stage || "Research is running…";
+    message.textContent = data.status === "running"
+        ? "Research is running on the music server; this page will update when it finishes."
+        : message.textContent;
+}
+
+function renderResearchOutput(data) {
+    const host = document.getElementById("recommendationResults");
+    const section = document.createElement("section");
+    const heading = document.createElement("h4");
+    heading.textContent = data.plan_status === "ai"
+        ? "Research plan from Windows Ollama"
+        : "Fallback research plan";
+    section.append(heading);
+    const summary = document.createElement("p");
+    summary.className = "small";
+    summary.textContent = data.ai_message || data.research_summary ||
+        "Research finished. Review the recommendations and uncertain leads below.";
+    section.append(summary);
+    if (Array.isArray(data.research_queries) && data.research_queries.length) {
+        const list = document.createElement("ul");
+        for (const item of data.research_queries) {
+            const entry = document.createElement("li");
+            entry.textContent = item.query + (item.reason ? " — " + item.reason : "");
+            list.append(entry);
+        }
+        section.append(list);
+    }
+    host.prepend(section);
 }
 
 async function loadRecommendations() {
@@ -1251,6 +1354,7 @@ def research_recommendations():
         recommendation_research_job.update({
             "status": "running", "result": None, "error": "",
             "stage": "Starting live research…",
+            "progress": 1,
         })
 
     worker = threading.Thread(
@@ -1266,7 +1370,8 @@ def research_recommendations():
                 "stage": "",
             })
         return jsonify({"status": "failed", "error": "Could not start research."}), 500
-    return jsonify({"status": "running"}), 202
+    with recommendation_research_lock:
+        return jsonify(dict(recommendation_research_job)), 202
 
 
 def run_recommendation_research():
@@ -1280,6 +1385,7 @@ def run_recommendation_research():
             recommendation_research_job.update({
                 "status": "completed", "result": result, "error": "",
                 "stage": "Research complete.",
+                "progress": 100,
             })
     except Exception as error:
         print("Recommendation research error:", error)
@@ -1287,7 +1393,8 @@ def run_recommendation_research():
             recommendation_research_job.update({
                 "status": "failed", "result": None,
                 "error": "Could not research music. Check laptop terminal.",
-                "stage": "",
+                "stage": "Research failed. Check the server terminal for connection details.",
+                "progress": 0,
             })
 
 
@@ -1295,6 +1402,9 @@ def update_recommendation_research_stage(message):
     with recommendation_research_lock:
         if recommendation_research_job["status"] == "running":
             recommendation_research_job["stage"] = str(message)[:200]
+            recommendation_research_job["progress"] = min(
+                95, recommendation_research_job.get("progress", 1) + 8
+            )
 
 
 @app.route("/recommendations/research/status")
