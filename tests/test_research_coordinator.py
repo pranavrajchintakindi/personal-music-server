@@ -124,6 +124,23 @@ class ResearchCoordinatorTests(unittest.TestCase):
         self.save_evidence.assert_called()
         self.save_video.assert_called_once()
 
+    def test_prefers_dated_release_matching_recording_title(self):
+        self.search_recordings.return_value[0]["releases"] = [
+            {"id": "release-album", "title": "oh to be loved", "date": "2025-08-22"},
+            {"id": "release-single", "title": "Viva La Vida", "date": "2008-05-25"},
+        ]
+
+        research_coordinator.research_song("Viva La Vida", "Coldplay")
+
+        self.save_candidate.assert_called_once_with(
+            "Viva La Vida",
+            "Coldplay",
+            album="Viva La Vida",
+            release_date="2008-05-25",
+            musicbrainz_recording_id="recording-1",
+            musicbrainz_score=100,
+        )
+
     def test_saves_search_evidence(self):
         research_coordinator.research_song("Viva La Vida", "Coldplay")
 

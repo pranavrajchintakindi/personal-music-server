@@ -25,22 +25,34 @@ def build_taste_profile():
             and track["status"] in ("library", "downloaded")
         ]
 
-        eligible_ids = [track["id"] for track in eligible]
-
-        feedback = []
-        if eligible_ids:
-            placeholders = ",".join("?" for _ in eligible_ids)
-            feedback = connection.execute(
-                f"""
+        feedback = connection.execute("""
+            SELECT f.feedback_type, f.created_at,
+                   t.id AS track_id, t.title, t.artist
+            FROM feedback f
+            JOIN tracks t ON t.id = f.track_id
+            WHERE (
+                t.music_origin = 'human'
+                AND t.status IN ('library', 'downloaded')
+            ) OR (
+                f.feedback_type = 'save'
+                AND t.status = 'downloaded'
+            )
+            ORDER BY f.created_at
+        """).fetchall()
+        candidate_feedback = []
+        has_candidate_feedback = connection.execute("""
+            SELECT 1 FROM sqlite_master
+            WHERE type = 'table' AND name = 'candidate_feedback'
+        """).fetchone()
+        if has_candidate_feedback:
+            candidate_feedback = connection.execute("""
                 SELECT f.feedback_type, f.created_at,
-                       t.id AS track_id, t.title, t.artist
-                FROM feedback f
-                JOIN tracks t ON t.id = f.track_id
-                WHERE t.id IN ({placeholders})
-                ORDER BY f.created_at
-                """,
-                eligible_ids,
-            ).fetchall()
+                       NULL AS track_id, c.title, c.artist
+                FROM candidate_feedback f
+                JOIN discovery_candidates c ON c.id = f.candidate_id
+                WHERE c.candidate_status IN ('new', 'reviewed', 'accepted')
+                ORDER BY f.updated_at
+            """).fetchall()
 
     def present(value):
         return bool(value and str(value).strip())
@@ -57,7 +69,17 @@ def build_taste_profile():
         if present(track["genre"])
     )
 
+    feedback = [dict(row) for row in feedback] + [
+        dict(row) for row in candidate_feedback
+    ]
     feedback_counts = Counter(row["feedback_type"] for row in feedback)
+    feedback_artists = {}
+    for row in feedback:
+        artist = row["artist"]
+        feedback_type = row["feedback_type"]
+        if present(artist):
+            counts = feedback_artists.setdefault(artist.strip(), Counter())
+            counts[feedback_type] += 1
 
     metadata_fields = ("title", "artist", "album", "genre")
     metadata_coverage = {
@@ -105,6 +127,13 @@ def build_taste_profile():
         "feedback": {
             "counts": dict(feedback_counts),
             "records": [dict(row) for row in feedback],
+            "artists": [
+                {"artist": artist, "counts": dict(counts)}
+                for artist, counts in sorted(
+                    feedback_artists.items(),
+                    key=lambda item: (-sum(item[1].values()), item[0].casefold()),
+                )
+            ],
         },
         "metadata_coverage": metadata_coverage,
         "verification": {

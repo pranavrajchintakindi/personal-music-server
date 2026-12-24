@@ -27,6 +27,37 @@ class RelevanceFilterTests(unittest.TestCase):
         self.assertNotIn("relevance", original[0])
 
     @patch("music_discovery.relevance_filter.chat_json")
+    def test_includes_bounded_research_context_in_model_request(self, chat):
+        chat.return_value = {
+            "results": [
+                {"id": 0, "classification": "relevant", "reason": "Matches query."}
+            ]
+        }
+
+        relevance_filter.filter_search_results(
+            [{"title": "New Ado single", "content": "A recent release."}],
+            contexts=[{
+                "query": "recent Ado releases",
+                "reason": "Find new music from a familiar artist.",
+            }],
+        )
+
+        payload = chat.call_args.args[1]
+        submitted = __import__("json").loads(payload)["results"][0]
+        self.assertEqual(submitted["query"], "recent Ado releases")
+        self.assertEqual(
+            submitted["research_reason"],
+            "Find new music from a familiar artist.",
+        )
+
+    def test_rejects_context_list_with_wrong_length(self):
+        with self.assertRaises(ValueError):
+            relevance_filter.filter_search_results(
+                [{"title": "Song"}],
+                contexts=[],
+            )
+
+    @patch("music_discovery.relevance_filter.chat_json")
     def test_missing_classification_becomes_uncertain(self, chat):
         chat.return_value = {"results": []}
 

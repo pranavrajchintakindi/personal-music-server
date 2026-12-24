@@ -78,6 +78,29 @@ class RecommendationServiceTests(unittest.TestCase):
         self.assertEqual(candidates[0]["evidence_count"], 1)
         self.assertEqual(candidates[0]["video_count"], 1)
 
+    def test_loads_evidence_links_and_discovery_connection(self):
+        candidate_id = self.add_candidate(
+            "Fresh Song", "New Artist", "2026-11-01"
+        )
+        with database.get_connection() as connection:
+            connection.execute("""
+                INSERT INTO candidate_evidence (
+                    candidate_id, source_type, source_url, source_text
+                ) VALUES (?, 'musicbrainz', ?, ?)
+            """, (
+                candidate_id,
+                "https://musicbrainz.org/recording/test-id",
+                "Verified recording match. Discovery connection (adventurous): "
+                "Different sound, reflective mood.",
+            ))
+
+        candidate = service._load_candidates(self.database_path)[0]
+
+        self.assertEqual(candidate["discovery_style"], "adventurous")
+        self.assertEqual(candidate["discovery_reason"], "Different sound, reflective mood.")
+        self.assertEqual(candidate["evidence"][0]["source_url"],
+                         "https://musicbrainz.org/recording/test-id")
+
     def test_returns_ranked_candidates_and_excludes_owned_song(self):
         self.add_candidate("Owned Song", "Known Artist", "2026-11-01")
         self.add_candidate("Fresh Song", "Known Artist", "2026-11-01")
@@ -94,6 +117,20 @@ class RecommendationServiceTests(unittest.TestCase):
         self.assertIn("Fresh Song", titles)
         self.assertIn("Older Song", titles)
         self.assertNotIn("Owned Song", titles)
+
+    def test_default_layout_returns_three_recent_plus_seven_discoveries(self):
+        for index in range(14):
+            date_value = "2026-11-01" if index < 5 else "2020-01-01"
+            self.add_candidate(
+                f"Song {index}", f"Artist {index}", date_value,
+                recording_id=f"recording-{index}",
+            )
+
+        result = service.get_recommendations(today=date(2026, 12, 24))
+
+        self.assertEqual(len(result["recent_releases"]), 3)
+        self.assertEqual(len(result["discoveries"]), 7)
+        self.assertEqual(result["returned_count"], 10)
 
     def test_ignores_rejected_and_duplicate_candidates(self):
         self.add_candidate(
@@ -118,6 +155,32 @@ class RecommendationServiceTests(unittest.TestCase):
             ).fetchone()[0]
 
         self.assertEqual(count, 0)
+
+    def test_feedback_is_saved_and_can_be_changed(self):
+        candidate_id = self.add_candidate("Fresh Song", "New Artist", "2026-11-01")
+
+        service.record_candidate_feedback(candidate_id, "like")
+        service.record_candidate_feedback(candidate_id, "dislike")
+
+        candidates = service._load_candidates(self.database_path)
+        self.assertEqual(candidates[0]["user_feedback"], "dislike")
+        with self.assertRaises(ValueError):
+            service.record_candidate_feedback(candidate_id, "skip")
+        with self.assertRaises(LookupError):
+            service.record_candidate_feedback(999, "like")
+
+    def test_disliked_candidate_is_removed_and_teaches_artist_preference(self):
+        disliked_id = self.add_candidate("Disliked Song", "New Artist", "2026-11-01")
+        other_id = self.add_candidate("Another Song", "New Artist", "2022-01-01")
+        service.record_candidate_feedback(disliked_id, "dislike")
+
+        result = service.get_recommendations(today=date(2026, 12, 24))
+        all_items = result["recent_releases"] + result["discoveries"]
+
+        self.assertNotIn(disliked_id, [item["candidate_id"] for item in all_items])
+        other = next(item for item in all_items if item["candidate_id"] == other_id)
+        self.assertEqual(other["taste_match"], "feedback_artist")
+        self.assertLess(other["taste_score"], 1)
 
 
 if __name__ == "__main__":

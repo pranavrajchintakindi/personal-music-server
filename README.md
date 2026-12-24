@@ -18,7 +18,11 @@ A personal music streaming, downloading and discovery project built with Jellyfi
 - Automatically detect new music files.
 - Synchronize deleted music files with the database.
 - Store track information, artist information and music origin.
-- Prepare the foundation for future music recommendations and user feedback.
+- Build a taste profile from human-origin library tracks and saved feedback.
+- Research live music leads with SearXNG and local Ollama analysis.
+- Verify suggested song identities against MusicBrainz before recommendation.
+- Rank recent releases and discovery picks, with links to research evidence.
+- Keep uncertain research out of recommendations for manual review.
 
 ## Project Files
 
@@ -241,6 +245,14 @@ MP3 files are read only. The scanner does not modify audio files.
 5. Ensure the Jellyfin service can read the music files.
 6. Access Jellyfin from your phone using your Tailscale network.
 
+## Music Recommendations
+
+Open the **Recommendations** tab to see up to **3 recent releases + 7 discovery picks**. Select **Research new discoveries** to search live results, classify them with the configured local Ollama model, and verify extracted song and artist names with MusicBrainz. Weak or uncertain identity matches are not added to the recommendation list.
+
+Recommendations use the local library, available feedback, verified release dates, and research evidence. Use **More like this** or **Less like this** on a pick to tune future rankings and guide the next Ollama research plan for that artist; feedback stays in the local SQLite database. This changes the system's taste signals and prompts, not the Ollama model weights. **Find download** opens the existing YouTube search flow with the recommended artist and title filled in; review the returned match before starting a download. Downloads continue through the existing tagging review.
+
+Live research requires a running SearXNG instance (default `http://127.0.0.1:8080`) and Ollama configuration through `SEARXNG_URL`, `OLLAMA_BASE_URL`, and `OLLAMA_MODEL`. If Ollama is unavailable, query planning can fall back to library-based searches, but new leads remain uncertain until local classification and MusicBrainz verification succeed.
+
 ## Tailscale Setup
 
 1. Install Tailscale on your Linux machine.
@@ -275,11 +287,9 @@ MP3 files are read only. The scanner does not modify audio files.
 
 ## Future Development
 
-- Music recommendations based on listening preferences.
-- Like, dislike, skip and save feedback.
-- MusicBrainz metadata integration.
-- Artist and music-origin verification.
-- AI-assisted music discovery.
+- Richer, track-level feedback history and preference controls.
+- Acoustic and mood similarity features beyond evidence-grounded explanations.
+- A persistent review queue for uncertain discovery leads.
 
 ## License
 

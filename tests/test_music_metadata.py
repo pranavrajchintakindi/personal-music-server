@@ -313,6 +313,29 @@ class MusicMetadataRequestTests(unittest.TestCase):
         self.assertEqual(self.mock_get.call_count, 2)
         self.mock_sleep.assert_any_call(2)
 
+    def test_retries_service_unavailable_response(self):
+        unavailable = self.mock_get.return_value
+        unavailable.status_code = 503
+        unavailable.headers = {"Retry-After": "2"}
+
+        successful = type("Response", (), {
+            "status_code": 200,
+            "raise_for_status": lambda self: None,
+            "json": lambda self: {"id": VALID_ID},
+        })()
+
+        self.mock_get.side_effect = [unavailable, successful]
+
+        with patch(
+            "music_discovery.music_metadata._retry_delay",
+            return_value=2,
+        ):
+            result = metadata._request_json("recording/")
+
+        self.assertEqual(result, {"id": VALID_ID})
+        self.assertEqual(self.mock_get.call_count, 2)
+        self.mock_sleep.assert_any_call(2)
+
     def test_reports_http_failure(self):
         self.response.status_code = 404
         self.response.raise_for_status.side_effect = requests.HTTPError("404")

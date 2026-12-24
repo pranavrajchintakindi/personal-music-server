@@ -31,6 +31,35 @@ def sample_profile():
 
 
 class ResearchAgentTests(unittest.TestCase):
+    @patch("music_discovery.research_agent.chat_json")
+    def test_extracts_only_bounded_evidence_linked_suggestions(self, chat):
+        chat.return_value = {"candidates": [
+            {"title": "New Song", "artist": "New Artist", "lead_id": 0,
+             "connection": "Bright vocal harmonies connect to your pop favorites.",
+             "style": "adventurous"},
+            {"title": "Invented", "artist": "Artist", "lead_id": 9,
+             "connection": "Unsupported", "style": "adventurous"},
+        ]}
+        leads = [{"query": "emerging pop", "result": {
+            "title": "New Artist announces New Song", "content": "A new single.",
+            "url": "https://example.com/new-song", "relevance": "relevant",
+        }}]
+
+        result = research_agent.extract_discovery_candidates(leads)
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["title"], "New Song")
+        self.assertEqual(result[0]["source_url"], "https://example.com/new-song")
+
+    @patch("music_discovery.research_agent.chat_json")
+    def test_does_not_extract_from_uncertain_research(self, chat):
+        result = research_agent.extract_discovery_candidates([{
+            "result": {"title": "Possibly music", "relevance": "uncertain"}
+        }])
+
+        self.assertEqual(result, [])
+        chat.assert_not_called()
+
     def test_safe_summary_excludes_track_records_and_ids(self):
         summary = research_agent.build_safe_taste_summary(sample_profile())
 
@@ -92,6 +121,28 @@ class ResearchAgentTests(unittest.TestCase):
         for artist in ("Artist One", "Artist Two", "Artist Three", "Artist Four"):
             self.assertIn(artist, combined)
 
+    def test_initial_live_queries_cover_artist_genre_and_discovery(self):
+        summary = research_agent.build_safe_taste_summary(sample_profile())
+        queries = research_agent._initial_live_queries(summary)
+        combined = " ".join(item["query"] for item in queries)
+
+        self.assertEqual(len(queries), 3)
+        self.assertIn(str(research_agent.date.today().year), combined)
+        self.assertIn("Coldplay", queries[0]["query"])
+        self.assertIn("Alternative Rock", queries[1]["query"])
+        self.assertIn("Adele", queries[2]["query"])
+
+    def test_initial_live_queries_work_without_artists(self):
+        summary = research_agent.build_safe_taste_summary(sample_profile())
+        summary["top_artists"] = []
+
+        queries = research_agent._initial_live_queries(summary)
+
+        self.assertTrue(queries)
+        self.assertTrue(all("Alternative Rock" in item["query"]
+                            or "Pop" in item["query"]
+                            for item in queries))
+
     def test_validates_model_plan(self):
         result = research_agent._validate_plan({
             "summary": "Explore familiar and new music.",
@@ -129,7 +180,14 @@ class ResearchAgentTests(unittest.TestCase):
         self.assertIsNone(research_agent._validate_plan([]))
 
     @patch("music_discovery.research_agent.chat_json")
-    def test_sends_only_safe_summary_to_ollama(self, chat):
+    @patch("music_discovery.research_agent.search_web")
+    def test_sends_safe_taste_and_live_results_to_ollama(self, search, chat):
+        search.return_value = [{
+            "title": "Current music discoveries",
+            "url": "https://music.example.com/news",
+            "content": "Recent artist releases and music news.",
+            "engine": "test",
+        }]
         chat.return_value = {
             "summary": "Explore new music.",
             "research_queries": [
@@ -142,13 +200,42 @@ class ResearchAgentTests(unittest.TestCase):
 
         self.assertEqual(result["status"], "ai")
         sent_prompt = chat.call_args.args[1]
+        self.assertIn("current_date", sent_prompt)
+        self.assertIn("live_search_results", sent_prompt)
+        self.assertIn("Current music discoveries", sent_prompt)
         self.assertNotIn("Private Song", sent_prompt)
         self.assertNotIn("Private Artist", sent_prompt)
         self.assertNotIn("987", sent_prompt)
 
     @patch("music_discovery.research_agent.chat_json")
-    def test_falls_back_when_ollama_is_unavailable(self, chat):
+    @patch("music_discovery.research_agent.search_web")
+    def test_falls_back_when_live_search_has_no_results(self, search, chat):
+        search.return_value = []
+
+        result = research_agent.plan_research(sample_profile())
+
+        self.assertEqual(result["status"], "fallback")
+        chat.assert_not_called()
+
+    def test_sanitizes_and_bounds_live_results(self):
+        results = research_agent._sanitize_live_results([{
+            "title": "  Live result  ",
+            "url": "https://music.example.com/article",
+            "content": "A" * 1000,
+            "engine": "test",
+        }])
+
+        self.assertEqual(results[0]["title"], "Live result")
+        self.assertEqual(results[0]["source_domain"], "music.example.com")
+        self.assertEqual(results[0]["search_query"], "")
+        self.assertEqual(len(results[0]["description"]), 600)
+        self.assertNotIn("url", results[0])
+
+    @patch("music_discovery.research_agent.chat_json")
+    @patch("music_discovery.research_agent.search_web")
+    def test_falls_back_when_ollama_is_unavailable(self, search, chat):
         from music_discovery.ollama_client import OllamaError
+        search.return_value = [{"title": "Live result", "url": "https://example.com"}]
         chat.side_effect = OllamaError("offline")
 
         result = research_agent.plan_research(sample_profile())
@@ -157,7 +244,9 @@ class ResearchAgentTests(unittest.TestCase):
         self.assertGreater(len(result["research_queries"]), 0)
 
     @patch("music_discovery.research_agent.chat_json")
-    def test_falls_back_when_model_output_is_invalid(self, chat):
+    @patch("music_discovery.research_agent.search_web")
+    def test_falls_back_when_model_output_is_invalid(self, search, chat):
+        search.return_value = [{"title": "Live result", "url": "https://example.com"}]
         chat.return_value = {"unexpected": "format"}
 
         result = research_agent.plan_research(sample_profile())

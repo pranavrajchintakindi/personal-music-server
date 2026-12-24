@@ -31,6 +31,7 @@ class OllamaClientTests(unittest.TestCase):
         self.assertEqual(result, {"summary": "Research complete"})
         self.assertEqual(post.call_args.kwargs["json"]["model"], "qwen3.6:latest")
         self.assertFalse(post.call_args.kwargs["json"]["stream"])
+        self.assertFalse(post.call_args.kwargs["json"]["think"])
 
     def test_rejects_missing_configuration(self):
         with patch.dict("os.environ", {}, clear=True):

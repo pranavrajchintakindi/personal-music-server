@@ -233,6 +233,14 @@ class RecommendationRankerTests(unittest.TestCase):
         self.assertEqual(coldplay["taste_match"], "known_artist")
         self.assertEqual(coldplay["confidence"]["musicbrainz_score"], 100)
         self.assertEqual(coldplay["confidence"]["evidence_count"], 3)
+        self.assertIn(
+            "This artist is represented in your music library.",
+            coldplay["reasons"],
+        )
+        self.assertIn(
+            "Released within the last two years.",
+            coldplay["reasons"],
+        )
 
     def test_unknown_artist_is_not_a_negative_match(self):
         result = self.rank()
@@ -243,6 +251,33 @@ class RecommendationRankerTests(unittest.TestCase):
 
         self.assertEqual(unknown["taste_score"], 0)
         self.assertEqual(unknown["taste_match"], "unknown")
+
+    def test_feedback_changes_artist_affinity_and_explanation(self):
+        self.profile["feedback"] = {"records": [
+            {"artist": "Coldplay", "feedback_type": "dislike"},
+            {"artist": "Coldplay", "feedback_type": "dislike"},
+        ]}
+        result = self.rank()
+        coldplay = next(
+            item for item in result["recent_releases"]
+            if item["artist"] == "Coldplay"
+        )
+
+        self.assertLess(coldplay["taste_score"], 40)
+        self.assertTrue(any("feedback lowered" in reason for reason in coldplay["reasons"]))
+
+    def test_saved_download_can_influence_artist_affinity(self):
+        self.profile["feedback"] = {"records": [
+            {"artist": "Unknown Artist", "feedback_type": "save"},
+        ]}
+        result = self.rank()
+        candidate = next(
+            item for item in result["recent_releases"]
+            if item["artist"] == "Unknown Artist"
+        )
+
+        self.assertEqual(candidate["taste_match"], "feedback_artist")
+        self.assertTrue(any("saved music" in reason for reason in candidate["reasons"]))
 
     def test_invalid_limits_are_rejected(self):
         with self.assertRaises(ValueError):

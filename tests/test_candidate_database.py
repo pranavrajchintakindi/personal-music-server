@@ -53,6 +53,7 @@ class CandidateDatabaseTests(unittest.TestCase):
             "discovery_candidates",
             "candidate_evidence",
             "candidate_videos",
+            "candidate_feedback",
         }.issubset(tables))
 
     def test_allows_distinct_versions_with_same_normalized_name(self):

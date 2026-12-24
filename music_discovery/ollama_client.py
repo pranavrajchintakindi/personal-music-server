@@ -50,6 +50,7 @@ def chat_json(system_prompt, user_prompt, timeout=180):
     payload = {
         "model": model,
         "stream": False,
+        "think": False,
         "format": "json",
         "messages": [
             {"role": "system", "content": system_prompt},

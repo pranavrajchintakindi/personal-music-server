@@ -23,6 +23,15 @@ class VideoMatcherTests(unittest.TestCase):
             "match",
         )
 
+    def test_treats_featured_collaboration_as_uncertain(self):
+        self.assertEqual(
+            classify_video_match(
+                "her", "JVKE", "her",
+                'JVKE - "her" (feat. ZVC)',
+            ),
+            "uncertain",
+        )
+
     def test_detects_live_studio_conflict(self):
         self.assertEqual(
             classify_video_match(

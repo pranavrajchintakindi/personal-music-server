@@ -57,19 +57,33 @@ def _library_identity_sets(taste_profile):
     return recording_ids, title_artist_pairs
 
 
-def _artist_affinity(candidate, artist_counts):
+def _artist_affinity(candidate, artist_counts, feedback_by_artist):
     artist = _normalise(candidate.get("artist"))
     if not artist:
-        return 0.0, "unknown"
+        return 0.0, "unknown", 0
 
     count = artist_counts.get(artist, 0)
-    if count == 0:
-        return 0.0, "unknown"
+    feedback = feedback_by_artist.get(artist, {})
+    if count == 0 and not feedback:
+        return 0.0, "unknown", 0
 
     # Log scaling prevents one heavily represented artist dominating.
     import math
-    score = min(100.0, 35.0 + 25.0 * math.log2(count + 1))
-    return round(score, 2), "known_artist"
+    score = (
+        min(100.0, 35.0 + 25.0 * math.log2(count + 1))
+        if count else 25.0
+    )
+    adjustment = (
+        12 * min(feedback.get("like", 0), 3)
+        + 8 * min(feedback.get("save", 0), 3)
+        - 30 * min(feedback.get("dislike", 0), 3)
+        - 4 * min(feedback.get("skip", 0), 3)
+    )
+    return (
+        round(max(0.0, min(100.0, score + adjustment)), 2),
+        "known_artist" if count else "feedback_artist",
+        adjustment,
+    )
 
 
 def _candidate_confidence(candidate):
@@ -106,6 +120,15 @@ def _prepare_candidates(candidates, taste_profile, today):
         and isinstance(item.get("track_count"), int)
         and item.get("track_count", 0) > 0
     }
+    feedback_by_artist = {}
+    for record in taste_profile.get("feedback", {}).get("records", []):
+        if not isinstance(record, dict):
+            continue
+        artist = _normalise(record.get("artist"))
+        kind = record.get("feedback_type")
+        if artist and kind in ("like", "save", "dislike", "skip"):
+            counts = feedback_by_artist.setdefault(artist, Counter())
+            counts[kind] += 1
 
     recording_ids, library_pairs = _library_identity_sets(taste_profile)
     prepared = []
@@ -118,6 +141,8 @@ def _prepare_candidates(candidates, taste_profile, today):
 
         status = candidate.get("candidate_status", "new")
         if status not in ("new", "reviewed"):
+            continue
+        if candidate.get("user_feedback") == "dislike":
             continue
 
         title = candidate.get("title")
@@ -154,13 +179,16 @@ def _prepare_candidates(candidates, taste_profile, today):
         age_days = (today - release_date).days if release_date else None
         is_recent = age_days is not None and 0 <= age_days <= RECENT_RELEASE_DAYS
 
-        affinity, affinity_type = _artist_affinity(candidate, artist_counts)
+        affinity, affinity_type, feedback_adjustment = _artist_affinity(
+            candidate, artist_counts, feedback_by_artist
+        )
         confidence = _candidate_confidence(candidate)
 
         prepared.append({
             **candidate,
             "taste_score": affinity,
             "taste_match": affinity_type,
+            "feedback_adjustment": feedback_adjustment,
             "release_date_parsed": release_date,
             "release_age_days": age_days,
             "is_recent_release": is_recent,
@@ -252,6 +280,35 @@ def rank_candidates(
             discovery.append(item)
 
     def public_item(item):
+        reasons = []
+        if item["taste_match"] == "known_artist":
+            reasons.append("This artist is represented in your music library.")
+            if item["taste_score"] >= 75:
+                reasons.append("Your library and feedback show a strong match for this artist.")
+            elif item.get("feedback_adjustment", 0) < 0:
+                reasons.append("Your feedback lowered this artist’s match score.")
+        elif item["taste_match"] == "feedback_artist":
+            if item.get("feedback_adjustment", 0) < 0:
+                reasons.append("Your feedback lowered this artist’s match score.")
+            else:
+                reasons.append("You have liked or saved music by this artist.")
+        else:
+            reasons.append(
+                "A new artist to explore; no direct artist overlap is recorded."
+            )
+        connection = item.get("discovery_reason")
+        if isinstance(connection, str) and connection.strip():
+            reasons.append(connection.strip()[:240])
+        style = item.get("discovery_style")
+        if style in ("familiar", "adventurous"):
+            reasons.append(
+                "Familiar-style recommendation."
+                if style == "familiar"
+                else "Adventurous discovery from a different artist."
+            )
+        if item["is_recent_release"]:
+            reasons.append("Released within the last two years.")
+
         return {
             "candidate_id": item.get("id"),
             "title": item["title"],
@@ -264,7 +321,11 @@ def rank_candidates(
             ),
             "taste_score": item["taste_score"],
             "taste_match": item["taste_match"],
+            "feedback_adjustment": item.get("feedback_adjustment", 0),
+            "user_feedback": item.get("user_feedback"),
             "confidence": item["confidence"],
+            "reasons": reasons,
+            "evidence": item.get("evidence", [])[:5],
         }
 
     recent_results = [public_item(item) for item in recent]

@@ -83,6 +83,19 @@ def initialize_candidate_database():
         """)
 
         connection.execute("""
+            CREATE TABLE IF NOT EXISTS candidate_feedback (
+                candidate_id INTEGER PRIMARY KEY,
+                feedback_type TEXT NOT NULL
+                    CHECK (feedback_type IN ('like', 'dislike')),
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (candidate_id)
+                    REFERENCES discovery_candidates(id)
+                    ON DELETE CASCADE
+            )
+        """)
+
+        connection.execute("""
             CREATE INDEX IF NOT EXISTS idx_candidates_status
             ON discovery_candidates(candidate_status)
         """)

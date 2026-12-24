@@ -18,6 +18,11 @@ from tagging_writer import write_approved_candidate
 from database import get_connection, initialize_database
 from tagging_database import initialize_tagging_database
 from manual_tag_editor import get_track_tags, save_track_tags
+from music_discovery.recommendation_service import (
+    get_recommendations,
+    record_candidate_feedback,
+)
+from music_discovery.research_coordinator import discover_from_taste
 
 app = Flask(__name__)
 
@@ -27,6 +32,12 @@ DENO = os.path.expanduser("~/.deno/bin/deno")
 ACCESS_KEY = secrets.token_urlsafe(24)
 
 lock = threading.Lock()
+recommendation_research_lock = threading.Lock()
+recommendation_research_job = {
+    "status": "idle",
+    "result": None,
+    "error": "",
+}
 
 job = {
     "status": "idle",
@@ -217,8 +228,12 @@ placeholder="Enter song name or artist" required maxlength="100">
 </section>
 
 <section id="recommendationsTab" class="tab-panel" hidden>
-<h3>Music Recommendations</h3>
-<p class="small">Music recommendations will appear here.</p>
+<h3>Music Recommendations: 3 + 7</h3>
+<p class="small">Up to 3 recent releases and 7 discovery picks. Use the feedback buttons to tune future recommendations.</p>
+<p id="recommendationMessage" class="small">Open this tab to load recommendations from your researched music candidates.</p>
+<button id="refreshRecommendations" type="button">Refresh recommendations</button>
+<button id="researchRecommendations" type="button">Research new discoveries</button>
+<div id="recommendationResults"></div>
 </section>
 
 <script>
@@ -232,8 +247,268 @@ document.querySelectorAll(".tab-nav button").forEach(button => {
         document.querySelectorAll(".tab-panel").forEach(panel => {
             panel.hidden = panel.id !== button.dataset.tab;
         });
+        if (button.dataset.tab === "recommendationsTab") {
+            loadRecommendations();
+        }
     });
 });
+
+document.getElementById("refreshRecommendations").addEventListener(
+    "click", loadRecommendations
+);
+
+document.getElementById("researchRecommendations").addEventListener(
+    "click", researchRecommendations
+);
+
+async function researchRecommendations() {
+    const button = document.getElementById("researchRecommendations");
+    const message = document.getElementById("recommendationMessage");
+    button.disabled = true;
+    button.textContent = "Researching live music leads...";
+    message.textContent = "Starting live search, local AI analysis, and identity checks...";
+    try {
+        const response = await fetch("/recommendations/research?key=" + encodeURIComponent(accessKey), {
+            method: "POST"
+        });
+        let data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Research failed.");
+        message.textContent = "Research is running. Live checks can take a few minutes...";
+        while (data.status === "running") {
+            await new Promise(resolve => setTimeout(resolve, 2000));
+            const statusResponse = await fetch(
+                "/recommendations/research/status?key=" + encodeURIComponent(accessKey)
+            );
+            data = await statusResponse.json();
+            if (!statusResponse.ok) throw new Error(data.error || "Could not check research status.");
+        }
+        if (data.status === "failed") throw new Error(data.error || "Research failed.");
+        data = data.result || data;
+        message.textContent = data.candidates_saved + " verified candidate(s) added; " +
+            data.already_present + " already in your library or saved. " +
+            data.uncertain.length + " uncertain lead(s) were left out.";
+        await loadRecommendations();
+        if (data.uncertain.length) {
+            const host = document.getElementById("recommendationResults");
+            const heading = document.createElement("h4");
+            heading.textContent = "Identity check needed";
+            host.append(heading);
+            for (const item of data.uncertain) {
+                const card = document.createElement("div");
+                card.className = "card";
+                const details = document.createElement("div");
+                details.className = "details";
+                const title = document.createElement("strong");
+                title.textContent = item.title + " — " + item.artist;
+                const reason = document.createElement("p");
+                reason.className = "small";
+                reason.textContent = item.reason;
+                details.append(title, reason);
+                if (item.connection) {
+                    const connection = document.createElement("p");
+                    connection.className = "small";
+                    connection.textContent = item.connection;
+                    details.append(connection);
+                }
+                if (item.source_url) {
+                    const source = document.createElement("a");
+                    source.href = item.source_url;
+                    source.target = "_blank";
+                    source.rel = "noopener noreferrer";
+                    source.textContent = "Review research source";
+                    details.append(source);
+                }
+                card.append(details);
+                host.append(card);
+            }
+        }
+    } catch (error) {
+        message.textContent = error.message;
+    } finally {
+        button.disabled = false;
+        button.textContent = "Research new discoveries";
+    }
+}
+
+async function loadRecommendations() {
+    const message = document.getElementById("recommendationMessage");
+    const host = document.getElementById("recommendationResults");
+    const button = document.getElementById("refreshRecommendations");
+    button.disabled = true;
+    message.textContent = "Loading researched recommendations...";
+    host.replaceChildren();
+
+    try {
+        const response = await fetch(
+            "/recommendations?key=" + encodeURIComponent(accessKey)
+        );
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Could not load recommendations.");
+
+        const groups = [
+            ["Recent releases", data.recent_releases || []],
+            ["Discoveries", data.discoveries || []]
+        ];
+        const items = groups.flatMap(([, group]) => group);
+
+        if (!items.length) {
+            message.textContent =
+                "No eligible recommendations yet. Saved research candidates must pass the recommendation eligibility and duplicate filters before they can appear here.";
+            return;
+        }
+
+        message.textContent =
+            items.length + " recommendations available (" +
+            groups[0][1].length + " recent releases, " +
+            groups[1][1].length + " discovery picks).";
+
+        for (const [headingText, group] of groups) {
+            if (!group.length) continue;
+            const heading = document.createElement("h4");
+            heading.textContent = headingText;
+            host.append(heading);
+
+            for (const item of group) {
+                const card = document.createElement("div");
+                card.className = "card";
+                const details = document.createElement("div");
+                details.className = "details";
+
+                const title = document.createElement("strong");
+                title.textContent = item.title;
+                const artist = document.createElement("p");
+                artist.textContent = item.artist;
+                details.append(title, artist);
+
+                if (item.release_date) {
+                    const release = document.createElement("p");
+                    release.className = "small";
+                    release.textContent = "Release: " + item.release_date;
+                    details.append(release);
+                }
+
+                const kind = document.createElement("p");
+                kind.className = "small";
+                kind.textContent = item.group === "recent_release"
+                    ? "Recent release" : (item.taste_match === "known_artist"
+                        ? "Familiar-style pick" : (item.taste_match === "feedback_artist"
+                            ? "Taste feedback match" : "Adventurous discovery"));
+                details.append(kind);
+
+                const confidence = item.confidence || {};
+                if (Number.isFinite(confidence.musicbrainz_score)) {
+                    const verification = document.createElement("p");
+                    verification.className = "small";
+                    verification.textContent = "MusicBrainz identity match: " +
+                        confidence.musicbrainz_score + "/100";
+                    details.append(verification);
+                }
+
+                for (const reasonText of (item.reasons || [])) {
+                    const reason = document.createElement("p");
+                    reason.className = "small";
+                    reason.textContent = "• " + reasonText;
+                    details.append(reason);
+                }
+                for (const source of (item.evidence || [])) {
+                    if (!source.source_url) continue;
+                    const link = document.createElement("a");
+                    link.href = source.source_url;
+                    link.target = "_blank";
+                    link.rel = "noopener noreferrer";
+                    link.textContent = source.source_type === "musicbrainz"
+                        ? "Verified recording details" : "Research source";
+                    details.append(link);
+                }
+
+                const findButton = document.createElement("button");
+                findButton.type = "button";
+                findButton.textContent = "Find download";
+                findButton.addEventListener("click", () => {
+                    document.getElementById("query").value = item.artist + " " + item.title;
+                    document.querySelector('[data-tab="downloaderTab"]').click();
+                    document.getElementById("searchForm").requestSubmit();
+                });
+                details.append(findButton);
+
+                const feedback = document.createElement("div");
+                const likeButton = document.createElement("button");
+                likeButton.type = "button";
+                likeButton.textContent = item.user_feedback === "like"
+                    ? "Liked · More like this" : "More like this";
+                likeButton.addEventListener("click", () =>
+                    submitRecommendationFeedback(item.candidate_id, "like", likeButton)
+                );
+                const dislikeButton = document.createElement("button");
+                dislikeButton.type = "button";
+                dislikeButton.textContent = item.user_feedback === "dislike"
+                    ? "Not for me · Less like this" : "Less like this";
+                dislikeButton.addEventListener("click", () =>
+                    submitRecommendationFeedback(item.candidate_id, "dislike", dislikeButton)
+                );
+                feedback.append(likeButton, dislikeButton);
+                details.append(feedback);
+                card.append(details);
+                host.append(card);
+            }
+        }
+    } catch (error) {
+        message.textContent = error.message;
+    } finally {
+        button.disabled = false;
+    }
+}
+
+async function submitRecommendationFeedback(candidateId, feedbackType, button) {
+    const message = document.getElementById("recommendationMessage");
+    button.disabled = true;
+    try {
+        const response = await fetch("/recommendation-feedback", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({
+                key: accessKey,
+                candidate_id: candidateId,
+                feedback_type: feedbackType
+            })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Could not save feedback.");
+        message.textContent = feedbackType === "like"
+            ? "Got it. Future rankings will favor this artist and similar picks."
+            : "Got it. This song is removed, and future rankings will lower this artist.";
+        await loadRecommendations();
+        if (feedbackType === "dislike") {
+            const undo = document.createElement("button");
+            undo.type = "button";
+            undo.textContent = "Undo";
+            undo.addEventListener("click", async () => {
+                undo.disabled = true;
+                try {
+                    const clearResponse = await fetch("/recommendation-feedback", {
+                        method: "POST",
+                        headers: {"Content-Type": "application/json"},
+                        body: JSON.stringify({
+                            key: accessKey, candidate_id: candidateId,
+                            feedback_type: "clear"
+                        })
+                    });
+                    const clearData = await clearResponse.json();
+                    if (!clearResponse.ok) throw new Error(clearData.error || "Could not clear feedback.");
+                    await loadRecommendations();
+                    message.textContent = "Feedback cleared.";
+                } catch (error) {
+                    message.textContent = error.message;
+                    undo.disabled = false;
+                }
+            });
+            message.append(" ", undo);
+        }
+    } catch (error) {
+        message.textContent = error.message;
+        button.disabled = false;
+    }
+}
 
 document.getElementById("searchForm").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -373,6 +648,27 @@ function renderTagReview(candidate) {
         inputs[name] = input;
     }
 
+    const originLabel = document.createElement("label");
+    originLabel.textContent = "Music origin";
+
+    const originSelect = document.createElement("select");
+    originSelect.name = "music_origin";
+
+    for (const [value, labelText] of [
+        ["unknown", "Unknown — not sure"],
+        ["human", "Human-made"],
+        ["ai", "AI-generated"]
+    ]) {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = labelText;
+        originSelect.append(option);
+    }
+
+    originSelect.value = "unknown";
+    originLabel.append(originSelect);
+    form.append(originLabel);
+
     const button = document.createElement("button");
     button.type = "submit";
     button.textContent = "Approve & Write Tags";
@@ -398,7 +694,8 @@ function renderTagReview(candidate) {
                 body: JSON.stringify({
                     key: accessKey,
                     candidate_id: candidate.id,
-                    metadata
+                    metadata,
+                    music_origin: originSelect.value
                 })
             });
             const result = await response.json();
@@ -648,6 +945,19 @@ def register_downloaded_track(file_path):
         if row is None:
             raise RuntimeError("Could not register downloaded track")
 
+        # An explicit download is a positive save signal, even while its
+        # origin metadata remains unknown pending tag review.
+        saved_feedback = connection.execute(
+            """SELECT 1 FROM feedback
+               WHERE track_id = ? AND feedback_type = 'save' LIMIT 1""",
+            (row["id"],),
+        ).fetchone()
+        if saved_feedback is None:
+            connection.execute(
+                "INSERT INTO feedback (track_id, feedback_type) VALUES (?, 'save')",
+                (row["id"],),
+            )
+
         return row["id"]
 
 
@@ -733,6 +1043,7 @@ def download_audio(url):
         "--audio-format", "mp3",
         "--audio-quality", "0",
         "--no-playlist",
+        "--no-overwrites",
         "--print", "after_move:filepath",
         "--output", DOWNLOAD_DIR + "/%(title)s.%(ext)s",
         url
@@ -902,6 +1213,95 @@ def home():
         return "Access denied", 403
     return render_template_string(HTML, key=ACCESS_KEY)
 
+@app.route("/recommendations")
+def recommendations():
+    key = request.args.get("key", "")
+    if not secrets.compare_digest(key, ACCESS_KEY):
+        return jsonify({"error": "Access denied"}), 403
+
+    try:
+        return jsonify(get_recommendations())
+    except Exception as error:
+        print("Recommendation error:", error)
+        return jsonify({
+            "error": "Could not load recommendations. Check laptop terminal."
+        }), 500
+
+
+@app.route("/recommendations/research", methods=["POST"])
+def research_recommendations():
+    key = request.args.get("key", "")
+    if not secrets.compare_digest(key, ACCESS_KEY):
+        return jsonify({"error": "Access denied"}), 403
+    with recommendation_research_lock:
+        if recommendation_research_job["status"] == "running":
+            return jsonify({
+                "status": "running",
+                "message": "Recommendation research is already running.",
+            }), 202
+        recommendation_research_job.update({
+            "status": "running", "result": None, "error": "",
+        })
+
+    worker = threading.Thread(
+        target=run_recommendation_research,
+        daemon=True,
+    )
+    try:
+        worker.start()
+    except Exception as error:
+        with recommendation_research_lock:
+            recommendation_research_job.update({
+                "status": "failed", "error": str(error),
+            })
+        return jsonify({"status": "failed", "error": "Could not start research."}), 500
+    return jsonify({"status": "running"}), 202
+
+
+def run_recommendation_research():
+    try:
+        result = discover_from_taste()
+        with recommendation_research_lock:
+            recommendation_research_job.update({
+                "status": "completed", "result": result, "error": "",
+            })
+    except Exception as error:
+        print("Recommendation research error:", error)
+        with recommendation_research_lock:
+            recommendation_research_job.update({
+                "status": "failed", "result": None,
+                "error": "Could not research music. Check laptop terminal.",
+            })
+
+
+@app.route("/recommendations/research/status")
+def recommendation_research_status():
+    key = request.args.get("key", "")
+    if not secrets.compare_digest(key, ACCESS_KEY):
+        return jsonify({"error": "Access denied"}), 403
+    with recommendation_research_lock:
+        return jsonify(dict(recommendation_research_job))
+
+
+@app.route("/recommendation-feedback", methods=["POST"])
+def recommendation_feedback():
+    data = request.get_json(silent=True) or {}
+    if not secrets.compare_digest(data.get("key", ""), ACCESS_KEY):
+        return jsonify({"error": "Access denied"}), 403
+    try:
+        candidate_id = int(data.get("candidate_id"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid recommendation."}), 400
+    try:
+        return jsonify(record_candidate_feedback(
+            candidate_id, data.get("feedback_type")
+        ))
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+    except LookupError as error:
+        return jsonify({"error": str(error)}), 404
+
+
 @app.route("/approve-tags", methods=["POST"])
 def approve_tags():
     data = request.get_json(silent=True) or {}
@@ -929,6 +1329,10 @@ def approve_tags():
     if any(len(value) > 500 for value in metadata.values()):
         return jsonify({"error": "Metadata fields must be 500 characters or fewer."}), 400
 
+    music_origin = data.get("music_origin", "unknown")
+    if music_origin not in ("human", "ai", "unknown"):
+        return jsonify({"error": "Invalid music origin."}), 400
+
     with lock:
         track_id = job.get("track_id")
         review_active = job.get("status") == "tag_review"
@@ -947,7 +1351,9 @@ def approve_tags():
         return jsonify({"error": "This proposal is no longer pending."}), 404
 
     try:
-        result = write_approved_candidate(candidate_id, metadata=metadata)
+        result = write_approved_candidate(
+            candidate_id, metadata=metadata, music_origin=music_origin
+        )
         update_job(
             status="tags_written",
             tagging_result=result,

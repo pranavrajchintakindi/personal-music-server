@@ -67,6 +67,10 @@ def classify_video_match(
     if not artist_tokens.issubset(video_tokens):
         return "mismatch"
 
+    # A featured artist signals a potentially different collaboration version.
+    if re.search(r"\b(?:feat(?:uring)?|ft)\b", video_title, re.IGNORECASE):
+        return "uncertain"
+
     recording_versions = _version_types(release_title)
     video_versions = _version_types(video_title)
 
